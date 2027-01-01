@@ -26,22 +26,17 @@ object YouTubeAdBlock {
         "partnerad.l.google.com"
     )
 
-    private val blockedPathKeywords = arrayOf(
+    private val blockedYoutubePaths = arrayOf(
         "/pagead/",
-        "/api/stats/ads",
-        "/ptracking",
-        "/get_midroll_info",
-        "/pcs/activeview",
-        "/youtubei/v1/log_event",
-        "adformat=",
-        "&ctier=l",
-        "&oad="
+        "/api/stats/ads"
     )
 
     fun isBlocked(uri: Uri?): Boolean {
         val host = uri?.host?.lowercase() ?: return false
 
-        // Short-circuit super cepat untuk domain iklan paling umum
+        // JANGAN pernah blokir domain stream video (googlevideo.com) agar video tidak macet di tengah!
+        if (host.contains("googlevideo.com")) return false
+
         if (host.contains("doubleclick") || host.contains("googlesyndication") || host.contains("googleadservices")) {
             return true
         }
@@ -50,10 +45,10 @@ object YouTubeAdBlock {
             if (host.endsWith(".$domain")) return true
         }
 
-        if (host.contains("youtube.com") || host.contains("googlevideo.com")) {
-            val pathAndQuery = (uri.encodedPath.orEmpty() + "?" + uri.encodedQuery.orEmpty()).lowercase()
-            for (kw in blockedPathKeywords) {
-                if (pathAndQuery.contains(kw)) return true
+        if (host.contains("youtube.com")) {
+            val path = uri.encodedPath.orEmpty().lowercase()
+            for (kw in blockedYoutubePaths) {
+                if (path.contains(kw)) return true
             }
         }
         return false
@@ -67,10 +62,10 @@ object YouTubeAdBlock {
         val qualityFlag = if (autoMaxQuality) "true" else "false"
         val js = """
             (function() {
-                if (window.__metubeFastAdBlock) return;
-                window.__metubeFastAdBlock = true;
+                if (window.__metubeStableAdBlock) return;
+                window.__metubeStableAdBlock = true;
 
-                // 1. Injeksi CSS anti-iklan instan
+                // 1. CSS anti-iklan ringan (tanpa menyentuh elemen player utama)
                 const cssId = 'metube-adblock-css';
                 if (!document.getElementById(cssId)) {
                     const style = document.createElement('style');
@@ -92,10 +87,6 @@ object YouTubeAdBlock {
                         ytd-display-ad-renderer,
                         #masthead-ad,
                         #player-ads,
-                        .ad-container,
-                        .ad-div,
-                        .video-ads,
-                        .ytp-ad-module,
                         .ytp-ad-overlay-container,
                         .ytp-ad-overlay-slot,
                         .ytp-ad-image-overlay,
@@ -115,39 +106,45 @@ object YouTubeAdBlock {
                     (document.head || document.documentElement).appendChild(style);
                 }
 
-                // 2. Skip iklan instan & hemat CPU (tidak spam query DOM saat video normal)
+                // 2. Skip iklan aman — tidak pernah memotong atau menghentikan video utama
                 const skipBtnSel = '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-overlay-close-button, .ytp-ad-skip-button-slot button, button[aria-label*="Skip"], button[aria-label*="Lewati"]';
                 let adBoostActive = false;
+                let wasMutedBeforeAd = false;
 
                 const checkAndSkipAd = () => {
                     const player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
-                    const isAd = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
+                    if (!player) return;
+                    const isAd = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
+                    const video = player.querySelector('video') || document.querySelector('video');
 
                     if (isAd) {
-                        adBoostActive = true;
+                        if (!adBoostActive && video) {
+                            wasMutedBeforeAd = video.muted;
+                            adBoostActive = true;
+                        }
                         const skipBtn = document.querySelector(skipBtnSel);
-                        if (skipBtn) skipBtn.click();
-
-                        const video = player.querySelector('video') || document.querySelector('video');
+                        if (skipBtn) {
+                            skipBtn.click();
+                        }
                         if (video) {
                             video.muted = true;
-                            if (isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.2) {
-                                video.currentTime = video.duration;
-                            } else {
-                                video.playbackRate = 16;
+                            // Gunakan percepatan aman (8x) — JANGAN lompat paksa ke duration
+                            // agar tidak memicu video utama berhenti sendiri
+                            if (video.playbackRate < 8) {
+                                video.playbackRate = 8;
                             }
                         }
                     } else if (adBoostActive) {
                         adBoostActive = false;
-                        const video = document.querySelector('video');
                         if (video) {
-                            video.playbackRate = 1;
-                            video.muted = false;
+                            const targetSpeed = window.__metubeSpeed || 1;
+                            video.playbackRate = targetSpeed;
+                            video.muted = wasMutedBeforeAd;
                         }
                     }
                 };
 
-                // Tutup popup Premium/login sesekali saja (tiap 2 detik agar ringan)
+                // Tutup popup promo sesekali (tiap 2.5 detik)
                 const dismissPromos = () => {
                     const btns = document.querySelectorAll('ytm-mealbar-promo-renderer button, tp-yt-paper-dialog #dismiss-button button');
                     for (const b of btns) {
@@ -176,22 +173,19 @@ object YouTubeAdBlock {
                     } catch (e) {}
                 };
 
-                // Pakai loop cepat 100ms tapi cuma kerja keras kalau iklan lagi muncul
-                setInterval(checkAndSkipAd, 100);
-                setInterval(dismissPromos, 2000);
-                setInterval(preferMaxQuality, 3000);
+                setInterval(checkAndSkipAd, 150);
+                setInterval(dismissPromos, 2500);
+                setInterval(preferMaxQuality, 3500);
 
-                // Dengarkan perubahan metadata video supaya iklan terdeteksi detik 0
                 document.addEventListener('loadedmetadata', checkAndSkipAd, true);
                 document.addEventListener('playing', checkAndSkipAd, true);
 
-                // Rebranding judul tab
                 if (document.title && document.title.includes('YouTube')) {
                     document.title = document.title.replace(/YouTube/g, 'MeTube');
                 }
 
                 checkAndSkipAd();
-                setTimeout(preferMaxQuality, 800);
+                setTimeout(preferMaxQuality, 1000);
             })();
         """.trimIndent()
         view.evaluateJavascript(js, null)
