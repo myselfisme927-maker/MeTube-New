@@ -52,8 +52,8 @@
 
         <ImageButton
             android:id="@+id/btnBack"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Kembali"
             android:src="@android:drawable/ic_media_previous"
@@ -61,18 +61,32 @@
 
         <ImageButton
             android:id="@+id/btnReload"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Muat Ulang"
             android:src="@android:drawable/ic_popup_sync"
             android:tint="#CBD5E1" />
 
         <TextView
-            android:id="@+id/btnQualityMode"
+            android:id="@+id/btnPip"
             android:layout_width="wrap_content"
             android:layout_height="26dp"
             android:layout_marginStart="2dp"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/bg_badge_ryuuan"
+            android:gravity="center"
+            android:paddingStart="7dp"
+            android:paddingEnd="7dp"
+            android:text="PiP"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnQualityMode"
+            android:layout_width="wrap_content"
+            android:layout_height="26dp"
             android:layout_marginEnd="2dp"
             android:background="@drawable/bg_badge_hd"
             android:gravity="center"
@@ -85,8 +99,8 @@
 
         <ImageButton
             android:id="@+id/btnMenu"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Menu"
             android:src="@android:drawable/ic_menu_more"
