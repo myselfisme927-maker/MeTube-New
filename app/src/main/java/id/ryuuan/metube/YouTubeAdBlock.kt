@@ -7,7 +7,9 @@ import java.io.ByteArrayInputStream
 
 object YouTubeAdBlock {
 
-    private val blockedHosts = listOf(
+    private val emptyBytes = ByteArray(0)
+
+    private val blockedHosts = setOf(
         "doubleclick.net",
         "googlesyndication.com",
         "googleadservices.com",
@@ -24,7 +26,7 @@ object YouTubeAdBlock {
         "partnerad.l.google.com"
     )
 
-    private val blockedPathKeywords = listOf(
+    private val blockedPathKeywords = arrayOf(
         "/pagead/",
         "/api/stats/ads",
         "/ptracking",
@@ -37,121 +39,126 @@ object YouTubeAdBlock {
     )
 
     fun isBlocked(uri: Uri?): Boolean {
-        if (uri == null) return false
-        val host = uri.host?.lowercase() ?: return false
-        val full = uri.toString().lowercase()
+        val host = uri?.host?.lowercase() ?: return false
 
-        if (blockedHosts.any { host == it || host.endsWith(".$it") }) {
+        // Short-circuit super cepat untuk domain iklan paling umum
+        if (host.contains("doubleclick") || host.contains("googlesyndication") || host.contains("googleadservices")) {
             return true
         }
-        if ((host.contains("youtube.com") || host.contains("googlevideo.com")) &&
-            blockedPathKeywords.any { full.contains(it) }
-        ) {
-            return true
+        if (host in blockedHosts) return true
+        for (domain in blockedHosts) {
+            if (host.endsWith(".$domain")) return true
+        }
+
+        if (host.contains("youtube.com") || host.contains("googlevideo.com")) {
+            val pathAndQuery = (uri.encodedPath.orEmpty() + "?" + uri.encodedQuery.orEmpty()).lowercase()
+            for (kw in blockedPathKeywords) {
+                if (pathAndQuery.contains(kw)) return true
+            }
         }
         return false
     }
 
     fun emptyResponse(): WebResourceResponse =
-        WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+        WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(emptyBytes))
 
     fun injectAdBlockerAndQuality(view: WebView?, autoMaxQuality: Boolean) {
         if (view == null) return
         val qualityFlag = if (autoMaxQuality) "true" else "false"
         val js = """
             (function() {
-                if (window.__metubeRyuuanInjected) return;
-                window.__metubeRyuuanInjected = true;
+                if (window.__metubeFastAdBlock) return;
+                window.__metubeFastAdBlock = true;
 
-                // 1. Sembunyikan semua elemen iklan & promosi YouTube Premium
-                const style = document.createElement('style');
-                style.id = 'metube-adblock-css';
-                style.textContent = `
-                    ytm-promoted-sparkles-web-renderer,
-                    ytm-promoted-video-renderer,
-                    ytm-ad-slot-renderer,
-                    ytm-companion-ad-renderer,
-                    ytm-in-feed-ad-layout-renderer,
-                    ytm-statement-banner-renderer,
-                    ytm-banner-promo-renderer,
-                    ytm-brand-video-shelf-renderer,
-                    ytd-ad-slot-renderer,
-                    ytd-in-feed-ad-layout-renderer,
-                    ytd-promoted-sparkles-web-renderer,
-                    ytd-banner-promo-renderer,
-                    ytd-player-legacy-desktop-watch-ads-renderer,
-                    ytd-display-ad-renderer,
-                    #masthead-ad,
-                    #player-ads,
-                    .ad-container,
-                    .ad-div,
-                    .video-ads,
-                    .ytp-ad-module,
-                    .ytp-ad-overlay-container,
-                    .ytp-ad-overlay-slot,
-                    .ytp-ad-image-overlay,
-                    .ytp-ad-text-overlay,
-                    .ytp-ad-player-overlay,
-                    .ytp-ad-action-interstitial,
-                    .ytd-merch-shelf-renderer,
-                    .mealbar-promo-renderer,
-                    ytm-mealbar-promo-renderer,
-                    tp-yt-paper-dialog:has(yt-mealbar-promo-renderer),
-                    ytm-pivot-bar-item-renderer:has([href="/premium"]) {
-                        display: none !important;
-                        height: 0 !important;
-                        min-height: 0 !important;
-                        visibility: hidden !important;
-                        pointer-events: none !important;
-                    }
-                `;
-                (document.head || document.documentElement).appendChild(style);
-
-                // 2. Auto-skip & percepat iklan video yang sempat muncul
-                const killVideoAds = () => {
-                    try {
-                        const skipSelectors = [
-                            '.ytp-skip-ad-button',
-                            '.ytp-ad-skip-button',
-                            '.ytp-ad-skip-button-modern',
-                            '.ytp-ad-overlay-close-button',
-                            '.ytp-ad-skip-button-slot button',
-                            'button[aria-label*="Skip"]',
-                            'button[aria-label*="Lewati"]'
-                        ];
-                        for (const sel of skipSelectors) {
-                            const btn = document.querySelector(sel);
-                            if (btn) btn.click();
+                // 1. Injeksi CSS anti-iklan instan
+                const cssId = 'metube-adblock-css';
+                if (!document.getElementById(cssId)) {
+                    const style = document.createElement('style');
+                    style.id = cssId;
+                    style.textContent = `
+                        ytm-promoted-sparkles-web-renderer,
+                        ytm-promoted-video-renderer,
+                        ytm-ad-slot-renderer,
+                        ytm-companion-ad-renderer,
+                        ytm-in-feed-ad-layout-renderer,
+                        ytm-statement-banner-renderer,
+                        ytm-banner-promo-renderer,
+                        ytm-brand-video-shelf-renderer,
+                        ytd-ad-slot-renderer,
+                        ytd-in-feed-ad-layout-renderer,
+                        ytd-promoted-sparkles-web-renderer,
+                        ytd-banner-promo-renderer,
+                        ytd-player-legacy-desktop-watch-ads-renderer,
+                        ytd-display-ad-renderer,
+                        #masthead-ad,
+                        #player-ads,
+                        .ad-container,
+                        .ad-div,
+                        .video-ads,
+                        .ytp-ad-module,
+                        .ytp-ad-overlay-container,
+                        .ytp-ad-overlay-slot,
+                        .ytp-ad-image-overlay,
+                        .ytp-ad-text-overlay,
+                        .ytp-ad-player-overlay,
+                        .ytp-ad-action-interstitial,
+                        .ytd-merch-shelf-renderer,
+                        .mealbar-promo-renderer,
+                        ytm-mealbar-promo-renderer {
+                            display: none !important;
+                            height: 0 !important;
+                            min-height: 0 !important;
+                            visibility: hidden !important;
+                            pointer-events: none !important;
                         }
+                    `;
+                    (document.head || document.documentElement).appendChild(style);
+                }
 
-                        // Tutup popup tawaran Premium / Login nag
-                        const dismissBtns = document.querySelectorAll(
-                            'ytm-mealbar-promo-renderer button, tp-yt-paper-dialog #dismiss-button button, .dismiss-button'
-                        );
-                        dismissBtns.forEach(b => {
-                            const txt = (b.innerText || '').toLowerCase();
-                            if (txt.includes('no thanks') || txt.includes('tidak') || txt.includes('dismiss') || txt.includes('tutup')) {
-                                b.click();
-                            }
-                        });
+                // 2. Skip iklan instan & hemat CPU (tidak spam query DOM saat video normal)
+                const skipBtnSel = '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-overlay-close-button, .ytp-ad-skip-button-slot button, button[aria-label*="Skip"], button[aria-label*="Lewati"]';
+                let adBoostActive = false;
 
-                        const player = document.querySelector('.html5-video-player');
-                        const isAd = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
-                        const video = document.querySelector('video');
-                        if (isAd && video) {
+                const checkAndSkipAd = () => {
+                    const player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                    const isAd = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
+
+                    if (isAd) {
+                        adBoostActive = true;
+                        const skipBtn = document.querySelector(skipBtnSel);
+                        if (skipBtn) skipBtn.click();
+
+                        const video = player.querySelector('video') || document.querySelector('video');
+                        if (video) {
                             video.muted = true;
-                            if (isFinite(video.duration) && video.duration > 0) {
+                            if (isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.2) {
                                 video.currentTime = video.duration;
                             } else {
                                 video.playbackRate = 16;
                             }
-                        } else if (video && video.playbackRate === 16) {
-                            video.playbackRate = 1;
                         }
-                    } catch (e) {}
+                    } else if (adBoostActive) {
+                        adBoostActive = false;
+                        const video = document.querySelector('video');
+                        if (video) {
+                            video.playbackRate = 1;
+                            video.muted = false;
+                        }
+                    }
                 };
 
-                // 3. Minta kualitas tertinggi yang tersedia jika aktif
+                // Tutup popup Premium/login sesekali saja (tiap 2 detik agar ringan)
+                const dismissPromos = () => {
+                    const btns = document.querySelectorAll('ytm-mealbar-promo-renderer button, tp-yt-paper-dialog #dismiss-button button');
+                    for (const b of btns) {
+                        const t = (b.innerText || '').toLowerCase();
+                        if (t.includes('no thanks') || t.includes('tidak') || t.includes('dismiss') || t.includes('tutup')) {
+                            b.click();
+                        }
+                    }
+                };
+
+                // 3. Auto kualitas tertinggi
                 const preferMaxQuality = () => {
                     if (!$qualityFlag) return;
                     try {
@@ -169,19 +176,22 @@ object YouTubeAdBlock {
                     } catch (e) {}
                 };
 
-                // 4. Rebranding halus title tab
+                // Pakai loop cepat 100ms tapi cuma kerja keras kalau iklan lagi muncul
+                setInterval(checkAndSkipAd, 100);
+                setInterval(dismissPromos, 2000);
+                setInterval(preferMaxQuality, 3000);
+
+                // Dengarkan perubahan metadata video supaya iklan terdeteksi detik 0
+                document.addEventListener('loadedmetadata', checkAndSkipAd, true);
+                document.addEventListener('playing', checkAndSkipAd, true);
+
+                // Rebranding judul tab
                 if (document.title && document.title.includes('YouTube')) {
                     document.title = document.title.replace(/YouTube/g, 'MeTube');
                 }
 
-                setInterval(killVideoAds, 350);
-                setInterval(preferMaxQuality, 2500);
-                new MutationObserver(killVideoAds).observe(document.documentElement, {
-                    childList: true,
-                    subtree: true
-                });
-                killVideoAds();
-                setTimeout(preferMaxQuality, 1200);
+                checkAndSkipAd();
+                setTimeout(preferMaxQuality, 800);
             })();
         """.trimIndent()
         view.evaluateJavascript(js, null)
