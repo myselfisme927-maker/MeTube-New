@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
@@ -88,9 +87,9 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(startUrl)
     }
 
-    override fun onNewIntent(intent: Intent?) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val url = intent?.dataString
+        val url = intent.dataString
         if (!url.isNullOrBlank()) {
             webView.loadUrl(url)
         }
@@ -329,19 +328,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAboutDialog() {
+        val msg = """
+            Versi: 1.0.0
+            Hak Cipta: © 2027 Ryuuan
+
+            Pemutar video ringan dengan pemblokir iklan berlapis, auto-skip, layar penuh landscape otomatis, dan mode Desktop untuk memilih resolusi setinggi mungkin yang didukung video & perangkat.
+
+            Iklan terblokir sesi ini: $blockedCount
+        """.trimIndent()
         AlertDialog.Builder(this)
             .setTitle("MeTube By Ryuuan")
-            .setMessage(
-                "Versi: 1.0.0
-" +
-                    "Hak Cipta: © 2027 Ryuuan
-
-" +
-                    "Pemutar video ringan dengan pemblokir iklan berlapis, auto-skip, layar penuh landscape otomatis, dan mode Desktop untuk memilih resolusi setinggi mungkin yang didukung video & perangkat.
-
-" +
-                    "Iklan terblokir sesi ini: $blockedCount"
-            )
+            .setMessage(msg)
             .setPositiveButton("Oke", null)
             .show()
     }
