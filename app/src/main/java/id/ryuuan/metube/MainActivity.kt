@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.CountDownTimer
 import android.os.PowerManager
 import android.util.Rational
 import android.view.View
@@ -19,12 +20,15 @@ import android.webkit.*
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webContainer: FrameLayout
     private lateinit var progressBar: ProgressBar
     private lateinit var topBar: LinearLayout
+    private lateinit var hubBar: HorizontalScrollView
     private lateinit var btnQualityMode: TextView
     private lateinit var btnPip: TextView
     private lateinit var webView: BackgroundWebView
@@ -32,9 +36,16 @@ class MainActivity : AppCompatActivity() {
     private var adBlockEnabled = true
     private var autoMaxQuality = true
     private var desktopMode = false
+    private var dataSaverMode = false
     private var backgroundAudioEnabled = true
     private var autoPipOnHome = false
+    private var playbackSpeed = 1.0f
+    private var loopEnabled = false
     private var blockedCount = 0
+
+    // Sleep Timer
+    private var sleepTimer: CountDownTimer? = null
+    private var sleepRemainingMinutes = 0
 
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -50,7 +61,7 @@ class MainActivity : AppCompatActivity() {
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     private lateinit var defaultMobileUA: String
 
-    // Subclass WebView agar audio tidak otomatis terhenti saat keluar aplikasi / layar mati
+    // Subclass WebView agar audio tetap jalan saat keluar aplikasi / layar mati
     inner class BackgroundWebView(context: Context) : WebView(context) {
         override fun onWindowVisibilityChanged(visibility: Int) {
             if (backgroundAudioEnabled && visibility != View.VISIBLE) {
@@ -74,6 +85,7 @@ class MainActivity : AppCompatActivity() {
         webContainer = findViewById(R.id.webContainer)
         progressBar = findViewById(R.id.progressBar)
         topBar = findViewById(R.id.topBar)
+        hubBar = findViewById(R.id.hubBar)
         btnQualityMode = findViewById(R.id.btnQualityMode)
         btnPip = findViewById(R.id.btnPip)
 
@@ -94,21 +106,35 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        findViewById<ImageButton>(R.id.btnReload).setOnClickListener {
-            webView.reload()
+        findViewById<ImageButton>(R.id.btnReload).setOnClickListener { webView.reload() }
+        btnPip.setOnClickListener { enterPipMode() }
+        btnQualityMode.setOnClickListener { showQualityDialog() }
+        findViewById<ImageButton>(R.id.btnMenu).setOnClickListener { showMainMenu() }
+
+        // Hub Hiburan & Anime Resmi Gratis
+        findViewById<TextView>(R.id.chipHome).setOnClickListener {
+            webView.loadUrl(if (desktopMode) desktopUrl else mobileUrl)
+        }
+        findViewById<TextView>(R.id.chipMuse).setOnClickListener {
+            webView.loadUrl("https://www.youtube.com/@MuseIndonesia")
+        }
+        findViewById<TextView>(R.id.chipAniOne).setOnClickListener {
+            webView.loadUrl("https://www.youtube.com/@AniOneAsia")
+        }
+        findViewById<TextView>(R.id.chipLofi).setOnClickListener {
+            webView.loadUrl("https://www.youtube.com/results?search_query=lofi+hip+hop+radio+live")
+        }
+        findViewById<TextView>(R.id.chipMusik).setOnClickListener {
+            webView.loadUrl("https://www.youtube.com/results?search_query=musik+trending+indonesia")
+        }
+        findViewById<TextView>(R.id.chipPodcast).setOnClickListener {
+            webView.loadUrl("https://www.youtube.com/results?search_query=podcast+indonesia+terbaru")
+        }
+        findViewById<TextView>(R.id.chipBookmarks).setOnClickListener {
+            showBookmarksDialog()
         }
 
-        btnPip.setOnClickListener {
-            enterPipMode()
-        }
-
-        btnQualityMode.setOnClickListener {
-            showQualityDialog()
-        }
-
-        findViewById<ImageButton>(R.id.btnMenu).setOnClickListener {
-            showMainMenu()
-        }
+        updateQualityBadge()
 
         val startUrl = intent?.dataString ?: mobileUrl
         webView.loadUrl(startUrl)
@@ -140,6 +166,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        sleepTimer?.cancel()
         releaseWakeLock()
         super.onDestroy()
     }
@@ -161,11 +188,11 @@ class MainActivity : AppCompatActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
             topBar.visibility = View.GONE
+            hubBar.visibility = View.GONE
             progressBar.visibility = View.GONE
-        } else {
-            if (customView == null) {
-                topBar.visibility = View.VISIBLE
-            }
+        } else if (customView == null) {
+            topBar.visibility = View.VISIBLE
+            hubBar.visibility = View.VISIBLE
         }
     }
 
@@ -192,7 +219,7 @@ class MainActivity : AppCompatActivity() {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MeTube::BackgroundAudio")
             }
             if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire(2 * 60 * 60 * 1000L) // Maks 2 jam untuk hemat baterai
+                wakeLock?.acquire(2 * 60 * 60 * 1000L)
             }
         } catch (_: Exception) {
         }
@@ -207,17 +234,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun injectBackgroundAudioGuard(view: WebView?) {
-        if (!backgroundAudioEnabled || view == null) return
+    private fun injectEnhancements(view: WebView?) {
+        if (view == null) return
+        val bgFlag = if (backgroundAudioEnabled) "true" else "false"
+        val saverFlag = if (dataSaverMode) "true" else "false"
+        val loopFlag = if (loopEnabled) "true" else "false"
+        val speedVal = playbackSpeed.toString()
+
         val js = """
             (function() {
-                if (window.__metubeBgGuard) return;
-                window.__metubeBgGuard = true;
-                try {
-                    Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
-                    Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
-                    document.addEventListener('visibilitychange', e => e.stopImmediatePropagation(), true);
-                } catch (e) {}
+                window.__metubeSpeed = $speedVal;
+                window.__metubeLoop = $loopFlag;
+                window.__metubeDataSaver = $saverFlag;
+
+                if ($bgFlag && !window.__metubeBgGuard) {
+                    window.__metubeBgGuard = true;
+                    try {
+                        Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+                        Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+                        document.addEventListener('visibilitychange', e => e.stopImmediatePropagation(), true);
+                    } catch (e) {}
+                }
+
+                const applyPlayerPrefs = () => {
+                    try {
+                        const v = document.querySelector('video');
+                        if (v) {
+                            const player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                            const isAd = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
+                            if (!isAd && Math.abs(v.playbackRate - window.__metubeSpeed) > 0.05) {
+                                v.playbackRate = window.__metubeSpeed;
+                            }
+                            v.loop = !!window.__metubeLoop;
+                        }
+                        if (window.__metubeDataSaver) {
+                            const mp = document.getElementById('movie_player');
+                            if (mp && typeof mp.setPlaybackQualityRange === 'function') {
+                                mp.setPlaybackQualityRange('small', 'medium');
+                                if (typeof mp.setPlaybackQuality === 'function') {
+                                    mp.setPlaybackQuality('small');
+                                }
+                            }
+                        }
+                    } catch (e) {}
+                };
+
+                if (!window.__metubePrefsLoop) {
+                    window.__metubePrefsLoop = setInterval(applyPlayerPrefs, 1500);
+                }
+                applyPlayerPrefs();
             })();
         """.trimIndent()
         view.evaluateJavascript(js, null)
@@ -264,6 +329,7 @@ class MainActivity : AppCompatActivity() {
                 customView = view
                 customViewCallback = callback
                 topBar.visibility = View.GONE
+                hubBar.visibility = View.GONE
 
                 val decor = window.decorView as FrameLayout
                 fullscreenContainer = FrameLayout(this@MainActivity).apply {
@@ -333,17 +399,17 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 if (adBlockEnabled) {
-                    YouTubeAdBlock.injectAdBlockerAndQuality(view, autoMaxQuality)
+                    YouTubeAdBlock.injectAdBlockerAndQuality(view, autoMaxQuality && !dataSaverMode)
                 }
-                injectBackgroundAudioGuard(view)
+                injectEnhancements(view)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 CookieManager.getInstance().flush()
                 if (adBlockEnabled) {
-                    YouTubeAdBlock.injectAdBlockerAndQuality(view, autoMaxQuality)
+                    YouTubeAdBlock.injectAdBlockerAndQuality(view, autoMaxQuality && !dataSaverMode)
                 }
-                injectBackgroundAudioGuard(view)
+                injectEnhancements(view)
             }
 
             override fun onReceivedError(
@@ -367,11 +433,29 @@ class MainActivity : AppCompatActivity() {
         return wv
     }
 
+    private fun updateQualityBadge() {
+        when {
+            dataSaverMode -> {
+                btnQualityMode.text = "HEMAT"
+                btnQualityMode.setBackgroundResource(R.drawable.bg_badge_hemat)
+            }
+            desktopMode -> {
+                btnQualityMode.text = "MAX"
+                btnQualityMode.setBackgroundResource(R.drawable.bg_badge_hd)
+            }
+            else -> {
+                btnQualityMode.text = "HD"
+                btnQualityMode.setBackgroundResource(R.drawable.bg_badge_hd)
+            }
+        }
+    }
+
     private fun switchDesktopMode(enableDesktop: Boolean) {
         desktopMode = enableDesktop
+        if (desktopMode) dataSaverMode = false
         val currentUrl = webView.url ?: mobileUrl
         webView.settings.userAgentString = if (desktopMode) desktopUA else defaultMobileUA
-        btnQualityMode.text = if (desktopMode) "MAX" else "HD"
+        updateQualityBadge()
 
         val targetUrl = if (desktopMode) {
             currentUrl.replace("m.youtube.com", "www.youtube.com")
@@ -379,24 +463,38 @@ class MainActivity : AppCompatActivity() {
             currentUrl.replace("www.youtube.com", "m.youtube.com")
         }
         webView.loadUrl(if (targetUrl.startsWith("http")) targetUrl else if (desktopMode) desktopUrl else mobileUrl)
-        val label = if (desktopMode) "Mode Desktop MAX aktif (buka menu Gear untuk 1080p/2K/4K)" else "Mode Mobile HD aktif"
+        val label = if (desktopMode) "Mode Desktop MAX aktif (buka Gear untuk 1080p/2K/4K)" else "Mode Mobile HD aktif"
         Toast.makeText(this, label, Toast.LENGTH_LONG).show()
     }
 
     private fun showQualityDialog() {
         val options = arrayOf(
-            "Mode Mobile Ringan (HD) ${if (!desktopMode) "✓" else ""}",
-            "Mode Desktop Tanpa Batas Resolusi (1080p/2K/4K) ${if (desktopMode) "✓" else ""}",
-            "Auto Kualitas Tertinggi: ${if (autoMaxQuality) "AKTIF" else "Mati"}"
+            "Mode Mobile Ringan (HD) ${if (!desktopMode && !dataSaverMode) "✓" else ""}",
+            "Mode Desktop MAX (1080p/2K/4K) ${if (desktopMode) "✓" else ""}",
+            "Mode Hemat Kuota Ekstra (240p/360p) ${if (dataSaverMode) "✓" else ""}",
+            "Auto Kualitas Tertinggi: ${if (autoMaxQuality && !dataSaverMode) "AKTIF" else "Mati"}"
         )
         AlertDialog.Builder(this)
-            .setTitle("Pengaturan Resolusi — MeTube")
+            .setTitle("Resolusi & Kuota — MeTube")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> switchDesktopMode(false)
                     1 -> switchDesktopMode(true)
                     2 -> {
+                        dataSaverMode = !dataSaverMode
+                        if (dataSaverMode) autoMaxQuality = false
+                        updateQualityBadge()
+                        injectEnhancements(webView)
+                        Toast.makeText(
+                            this,
+                            if (dataSaverMode) "Mode Hemat Kuota (240p/360p) AKTIF" else "Mode Hemat Kuota dimatikan",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    3 -> {
                         autoMaxQuality = !autoMaxQuality
+                        if (autoMaxQuality) dataSaverMode = false
+                        updateQualityBadge()
                         webView.reload()
                         Toast.makeText(
                             this,
@@ -410,14 +508,170 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    // --- SLEEP TIMER ---
+    private fun showSleepTimerDialog() {
+        val labels = arrayOf(
+            "Matikan Sleep Timer",
+            "15 Menit",
+            "30 Menit",
+            "45 Menit",
+            "60 Menit",
+            "90 Menit"
+        )
+        val minutesList = intArrayOf(0, 15, 30, 45, 60, 90)
+        val title = if (sleepRemainingMinutes > 0) "Sleep Timer (sisa $sleepRemainingMinutes mnt)" else "Sleep Timer Otomatis"
+
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(labels) { _, which ->
+                sleepTimer?.cancel()
+                val mins = minutesList[which]
+                if (mins == 0) {
+                    sleepRemainingMinutes = 0
+                    Toast.makeText(this, "Sleep Timer dimatikan", Toast.LENGTH_SHORT).show()
+                } else {
+                    sleepRemainingMinutes = mins
+                    sleepTimer = object : CountDownTimer(mins * 60_000L, 60_000L) {
+                        override fun onTick(millisUntilFinished: Long) {
+                            sleepRemainingMinutes = ((millisUntilFinished + 59_999L) / 60_000L).toInt()
+                        }
+
+                        override fun onFinish() {
+                            sleepRemainingMinutes = 0
+                            webView.evaluateJavascript(
+                                "document.querySelectorAll('video,audio').forEach(m => m.pause());",
+                                null
+                            )
+                            releaseWakeLock()
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Sleep Timer selesai — pemutaran dihentikan",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }.start()
+                    Toast.makeText(this, "Sleep Timer diset $mins menit", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    // --- SPEED & LOOP ---
+    private fun showSpeedAndLoopDialog() {
+        val speeds = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f)
+        val items = mutableListOf<String>()
+        for (s in speeds) {
+            val mark = if (kotlin.math.abs(playbackSpeed - s) < 0.05f) " ✓" else ""
+            items.add("Kecepatan ${s}x$mark")
+        }
+        items.add("Auto-Loop / Putar Ulang: ${if (loopEnabled) "AKTIF ✓" else "Mati"}")
+
+        AlertDialog.Builder(this)
+            .setTitle("Kecepatan & Putar Ulang")
+            .setItems(items.toTypedArray()) { _, which ->
+                if (which < speeds.size) {
+                    playbackSpeed = speeds[which]
+                    injectEnhancements(webView)
+                    Toast.makeText(this, "Kecepatan video: ${playbackSpeed}x", Toast.LENGTH_SHORT).show()
+                } else {
+                    loopEnabled = !loopEnabled
+                    injectEnhancements(webView)
+                    Toast.makeText(
+                        this,
+                        "Auto-Loop ${if (loopEnabled) "AKTIF" else "dimatikan"}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    // --- BOOKMARKS LOKAL (TANPA LOGIN) ---
+    private fun loadBookmarks(): JSONArray {
+        val prefs = getSharedPreferences("metube_bookmarks", Context.MODE_PRIVATE)
+        val raw = prefs.getString("items", "[]") ?: "[]"
+        return try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            JSONArray()
+        }
+    }
+
+    private fun saveBookmarks(arr: JSONArray) {
+        getSharedPreferences("metube_bookmarks", Context.MODE_PRIVATE)
+            .edit()
+            .putString("items", arr.toString())
+            .apply()
+    }
+
+    private fun promptSaveCurrentBookmark() {
+        val url = webView.url ?: return
+        val title = (webView.title ?: "Video MeTube").replace(" - YouTube", "").replace(" - MeTube", "")
+        val categories = arrayOf("Musik", "Anime", "Belajar", "Hiburan", "Lainnya")
+
+        AlertDialog.Builder(this)
+            .setTitle("Simpan ke Kategori")
+            .setItems(categories) { _, which ->
+                val arr = loadBookmarks()
+                val obj = JSONObject().apply {
+                    put("title", title.take(60))
+                    put("url", url)
+                    put("category", categories[which])
+                }
+                arr.put(obj)
+                saveBookmarks(arr)
+                Toast.makeText(this, "Tersimpan di [${categories[which]}]", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun showBookmarksDialog() {
+        val arr = loadBookmarks()
+        if (arr.length() == 0) {
+            AlertDialog.Builder(this)
+                .setTitle("Simpanan / Tonton Nanti")
+                .setMessage("Belum ada video tersimpan. Simpan video yang sedang dibuka sekarang?")
+                .setPositiveButton("Simpan Video Ini") { _, _ -> promptSaveCurrentBookmark() }
+                .setNegativeButton("Tutup", null)
+                .show()
+            return
+        }
+
+        val labels = Array(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            "[${o.optString("category", "Lainnya")}] ${o.optString("title", "Video")}"
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Simpanan Lokal (${arr.length()})")
+            .setItems(labels) { _, idx ->
+                val target = arr.getJSONObject(idx).optString("url", mobileUrl)
+                webView.loadUrl(target)
+            }
+            .setPositiveButton("+ Simpan Ini") { _, _ -> promptSaveCurrentBookmark() }
+            .setNeutralButton("Hapus Semua") { _, _ ->
+                saveBookmarks(JSONArray())
+                Toast.makeText(this, "Semua simpanan dihapus", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
     private fun showMainMenu() {
+        val timerText = if (sleepRemainingMinutes > 0) " (sisa $sleepRemainingMinutes mnt)" else ""
         val items = arrayOf(
-            "Beranda MeTube",
+            "Simpan Video Ini (Bookmark)",
+            "Daftar Tonton Nanti (${loadBookmarks().length()})",
+            "Kecepatan (${playbackSpeed}x) & Loop (${if (loopEnabled) "ON" else "OFF"})",
+            "Sleep Timer Otomatis$timerText",
             "Jendela Pop-up (PiP) Sekarang",
             "Audio Latar Belakang: ${if (backgroundAudioEnabled) "AKTIF" else "Mati"}",
             "Auto Pop-up saat tekan Home: ${if (autoPipOnHome) "AKTIF" else "Mati"}",
-            "Ad-Blocker: ${if (adBlockEnabled) "AKTIF" else "Mati"} (Iklan diblokir: $blockedCount)",
-            "Mode Resolusi (${if (desktopMode) "Desktop MAX" else "Mobile HD"})",
+            "Resolusi & Hemat Kuota",
+            "Ad-Blocker: ${if (adBlockEnabled) "AKTIF" else "Mati"} ($blockedCount blokir)",
             "Bersihkan Cache",
             "Bagikan Video",
             "Tentang MeTube By Ryuuan"
@@ -426,9 +680,12 @@ class MainActivity : AppCompatActivity() {
             .setTitle("MeTube By Ryuuan")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> webView.loadUrl(if (desktopMode) desktopUrl else mobileUrl)
-                    1 -> enterPipMode()
-                    2 -> {
+                    0 -> promptSaveCurrentBookmark()
+                    1 -> showBookmarksDialog()
+                    2 -> showSpeedAndLoopDialog()
+                    3 -> showSleepTimerDialog()
+                    4 -> enterPipMode()
+                    5 -> {
                         backgroundAudioEnabled = !backgroundAudioEnabled
                         if (!backgroundAudioEnabled) releaseWakeLock()
                         Toast.makeText(
@@ -437,7 +694,7 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    3 -> {
+                    6 -> {
                         autoPipOnHome = !autoPipOnHome
                         Toast.makeText(
                             this,
@@ -445,7 +702,8 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    4 -> {
+                    7 -> showQualityDialog()
+                    8 -> {
                         adBlockEnabled = !adBlockEnabled
                         webView.reload()
                         Toast.makeText(
@@ -454,19 +712,18 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    5 -> showQualityDialog()
-                    6 -> {
+                    9 -> {
                         webView.clearCache(true)
                         Toast.makeText(this, "Cache dibersihkan", Toast.LENGTH_SHORT).show()
                     }
-                    7 -> {
+                    10 -> {
                         val share = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, webView.url ?: mobileUrl)
                         }
                         startActivity(Intent.createChooser(share, "Bagikan Tautan"))
                     }
-                    8 -> showAboutDialog()
+                    11 -> showAboutDialog()
                 }
             }
             .show()
@@ -474,10 +731,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAboutDialog() {
         val msg = """
-            Versi: 1.1.0
+            Versi: 2.0.0
             Hak Cipta: © 2027 Ryuuan
 
-            Pemutar video ringan dengan pemblokir iklan berlapis, auto-skip, layar penuh landscape otomatis, jendela Pop-up (PiP), pemutar audio latar belakang, dan mode Desktop untuk memilih resolusi setinggi mungkin yang didukung video & perangkat.
+            Fitur lengkap:
+            • Blokir iklan cepat & auto-skip
+            • Jendela Pop-up (PiP) & Audio Latar Belakang
+            • Sleep Timer otomatis
+            • Bookmark / Tonton Nanti lokal tanpa login
+            • Kontrol kecepatan 0.5x–3x & Auto-Loop
+            • Hub shortcut hiburan & anime resmi gratis
+            • Mode HD / Desktop MAX / Hemat Kuota (240p/360p)
+            • Layar penuh landscape otomatis
 
             Iklan terblokir sesi ini: $blockedCount
         """.trimIndent()
@@ -497,6 +762,7 @@ class MainActivity : AppCompatActivity() {
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
         topBar.visibility = View.VISIBLE
+        hubBar.visibility = View.VISIBLE
         requestedOrientation = originalOrientation
         window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
