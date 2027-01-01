@@ -1,11 +1,17 @@
 package id.ryuuan.metube
 
 import android.annotation.SuppressLint
+import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -20,12 +26,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var topBar: LinearLayout
     private lateinit var btnQualityMode: TextView
-    private lateinit var webView: WebView
+    private lateinit var btnPip: TextView
+    private lateinit var webView: BackgroundWebView
 
     private var adBlockEnabled = true
     private var autoMaxQuality = true
     private var desktopMode = false
+    private var backgroundAudioEnabled = true
+    private var autoPipOnHome = false
     private var blockedCount = 0
+
+    private var wakeLock: PowerManager.WakeLock? = null
 
     // State fullscreen video
     private var customView: View? = null
@@ -38,6 +49,17 @@ class MainActivity : AppCompatActivity() {
     private val desktopUA =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     private lateinit var defaultMobileUA: String
+
+    // Subclass WebView agar audio tidak otomatis terhenti saat keluar aplikasi / layar mati
+    inner class BackgroundWebView(context: Context) : WebView(context) {
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            if (backgroundAudioEnabled && visibility != View.VISIBLE) {
+                super.onWindowVisibilityChanged(View.VISIBLE)
+            } else {
+                super.onWindowVisibilityChanged(visibility)
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,6 +75,7 @@ class MainActivity : AppCompatActivity() {
         progressBar = findViewById(R.id.progressBar)
         topBar = findViewById(R.id.topBar)
         btnQualityMode = findViewById(R.id.btnQualityMode)
+        btnPip = findViewById(R.id.btnPip)
 
         webView = createWebView()
         webContainer.addView(
@@ -75,6 +98,10 @@ class MainActivity : AppCompatActivity() {
             webView.reload()
         }
 
+        btnPip.setOnClickListener {
+            enterPipMode()
+        }
+
         btnQualityMode.setOnClickListener {
             showQualityDialog()
         }
@@ -95,14 +122,110 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        releaseWakeLock()
+        webView.onResume()
+        webView.resumeTimers()
+    }
+
     override fun onPause() {
         super.onPause()
         CookieManager.getInstance().flush()
+        if (backgroundAudioEnabled) {
+            acquireWakeLock()
+        } else {
+            webView.onPause()
+        }
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (autoPipOnHome && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val url = webView.url ?: ""
+            if (url.contains("watch") || url.contains("shorts") || customView != null) {
+                enterPipMode()
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            topBar.visibility = View.GONE
+            progressBar.visibility = View.GONE
+        } else {
+            if (customView == null) {
+                topBar.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun enterPipMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            } catch (_: Exception) {
+                Toast.makeText(this, "Pop-up PiP tidak tersedia di perangkat ini", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(this, "Fitur Pop-up (PiP) butuh Android 8.0+", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MeTube::BackgroundAudio")
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(2 * 60 * 60 * 1000L) // Maks 2 jam untuk hemat baterai
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun injectBackgroundAudioGuard(view: WebView?) {
+        if (!backgroundAudioEnabled || view == null) return
+        val js = """
+            (function() {
+                if (window.__metubeBgGuard) return;
+                window.__metubeBgGuard = true;
+                try {
+                    Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+                    Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+                    document.addEventListener('visibilitychange', e => e.stopImmediatePropagation(), true);
+                } catch (e) {}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(): WebView {
-        val wv = WebView(this)
+    private fun createWebView(): BackgroundWebView {
+        val wv = BackgroundWebView(this)
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(wv, true)
@@ -183,7 +306,6 @@ class MainActivity : AppCompatActivity() {
                 val scheme = uri.scheme?.lowercase() ?: return false
                 val host = uri.host?.lowercase() ?: ""
                 if (scheme == "http" || scheme == "https") {
-                    // Tetap di dalam MeTube untuk YouTube & Google login
                     if (host.contains("youtube.com") || host.contains("youtu.be") ||
                         host.contains("google.com") || host.contains("gstatic.com")
                     ) {
@@ -213,6 +335,7 @@ class MainActivity : AppCompatActivity() {
                 if (adBlockEnabled) {
                     YouTubeAdBlock.injectAdBlockerAndQuality(view, autoMaxQuality)
                 }
+                injectBackgroundAudioGuard(view)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -220,6 +343,7 @@ class MainActivity : AppCompatActivity() {
                 if (adBlockEnabled) {
                     YouTubeAdBlock.injectAdBlockerAndQuality(view, autoMaxQuality)
                 }
+                injectBackgroundAudioGuard(view)
             }
 
             override fun onReceivedError(
@@ -289,6 +413,9 @@ class MainActivity : AppCompatActivity() {
     private fun showMainMenu() {
         val items = arrayOf(
             "Beranda MeTube",
+            "Jendela Pop-up (PiP) Sekarang",
+            "Audio Latar Belakang: ${if (backgroundAudioEnabled) "AKTIF" else "Mati"}",
+            "Auto Pop-up saat tekan Home: ${if (autoPipOnHome) "AKTIF" else "Mati"}",
             "Ad-Blocker: ${if (adBlockEnabled) "AKTIF" else "Mati"} (Iklan diblokir: $blockedCount)",
             "Mode Resolusi (${if (desktopMode) "Desktop MAX" else "Mobile HD"})",
             "Bersihkan Cache",
@@ -300,7 +427,25 @@ class MainActivity : AppCompatActivity() {
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> webView.loadUrl(if (desktopMode) desktopUrl else mobileUrl)
-                    1 -> {
+                    1 -> enterPipMode()
+                    2 -> {
+                        backgroundAudioEnabled = !backgroundAudioEnabled
+                        if (!backgroundAudioEnabled) releaseWakeLock()
+                        Toast.makeText(
+                            this,
+                            "Audio latar belakang: ${if (backgroundAudioEnabled) "AKTIF" else "Mati"}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    3 -> {
+                        autoPipOnHome = !autoPipOnHome
+                        Toast.makeText(
+                            this,
+                            "Auto Pop-up saat Home: ${if (autoPipOnHome) "AKTIF" else "Mati"}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    4 -> {
                         adBlockEnabled = !adBlockEnabled
                         webView.reload()
                         Toast.makeText(
@@ -309,19 +454,19 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    2 -> showQualityDialog()
-                    3 -> {
+                    5 -> showQualityDialog()
+                    6 -> {
                         webView.clearCache(true)
                         Toast.makeText(this, "Cache dibersihkan", Toast.LENGTH_SHORT).show()
                     }
-                    4 -> {
+                    7 -> {
                         val share = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, webView.url ?: mobileUrl)
                         }
                         startActivity(Intent.createChooser(share, "Bagikan Tautan"))
                     }
-                    5 -> showAboutDialog()
+                    8 -> showAboutDialog()
                 }
             }
             .show()
@@ -329,10 +474,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAboutDialog() {
         val msg = """
-            Versi: 1.0.0
+            Versi: 1.1.0
             Hak Cipta: © 2027 Ryuuan
 
-            Pemutar video ringan dengan pemblokir iklan berlapis, auto-skip, layar penuh landscape otomatis, dan mode Desktop untuk memilih resolusi setinggi mungkin yang didukung video & perangkat.
+            Pemutar video ringan dengan pemblokir iklan berlapis, auto-skip, layar penuh landscape otomatis, jendela Pop-up (PiP), pemutar audio latar belakang, dan mode Desktop untuk memilih resolusi setinggi mungkin yang didukung video & perangkat.
 
             Iklan terblokir sesi ini: $blockedCount
         """.trimIndent()
