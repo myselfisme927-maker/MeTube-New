@@ -33,10 +33,8 @@ object YouTubeAdBlock {
 
     fun isBlocked(uri: Uri?): Boolean {
         val host = uri?.host?.lowercase() ?: return false
-
-        // JANGAN pernah blokir domain stream video (googlevideo.com) agar video tidak macet di tengah!
+        // Jangan pernah blokir domain stream video (googlevideo.com) agar tidak macet / putus
         if (host.contains("googlevideo.com")) return false
-
         if (host.contains("doubleclick") || host.contains("googlesyndication") || host.contains("googleadservices")) {
             return true
         }
@@ -44,7 +42,6 @@ object YouTubeAdBlock {
         for (domain in blockedHosts) {
             if (host.endsWith(".$domain")) return true
         }
-
         if (host.contains("youtube.com")) {
             val path = uri.encodedPath.orEmpty().lowercase()
             for (kw in blockedYoutubePaths) {
@@ -62,10 +59,12 @@ object YouTubeAdBlock {
         val qualityFlag = if (autoMaxQuality) "true" else "false"
         val js = """
             (function() {
-                if (window.__metubeStableAdBlock) return;
-                window.__metubeStableAdBlock = true;
+                // Perbarui flag kualitas tanpa membuat interval baru
+                window.__metubeAutoMax = $qualityFlag;
+                if (window.__metubeSmoothAdBlock) return;
+                window.__metubeSmoothAdBlock = true;
 
-                // 1. CSS anti-iklan ringan (tanpa menyentuh elemen player utama)
+                // 1. CSS anti-iklan ringan (sekali saja)
                 const cssId = 'metube-adblock-css';
                 if (!document.getElementById(cssId)) {
                     const style = document.createElement('style');
@@ -106,8 +105,8 @@ object YouTubeAdBlock {
                     (document.head || document.documentElement).appendChild(style);
                 }
 
-                // 2. Skip iklan aman — tidak pernah memotong atau menghentikan video utama
-                const skipBtnSel = '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-overlay-close-button, .ytp-ad-skip-button-slot button, button[aria-label*="Skip"], button[aria-label*="Lewati"]';
+                // 2. Skip iklan sangat ringan — ZERO gangguan pada decoder video & audio utama
+                const skipBtnSel = '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-overlay-close-button, button[aria-label*="Skip"], button[aria-label*="Lewati"]';
                 let adBoostActive = false;
                 let wasMutedBeforeAd = false;
 
@@ -115,36 +114,57 @@ object YouTubeAdBlock {
                     const player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
                     if (!player) return;
                     const isAd = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
-                    const video = player.querySelector('video') || document.querySelector('video');
-
-                    if (isAd) {
-                        if (!adBoostActive && video) {
-                            wasMutedBeforeAd = video.muted;
-                            adBoostActive = true;
-                        }
-                        const skipBtn = document.querySelector(skipBtnSel);
-                        if (skipBtn) {
-                            skipBtn.click();
-                        }
-                        if (video) {
-                            video.muted = true;
-                            // Gunakan percepatan aman (8x) — JANGAN lompat paksa ke duration
-                            // agar tidak memicu video utama berhenti sendiri
-                            if (video.playbackRate < 8) {
-                                video.playbackRate = 8;
+                    if (!isAd) {
+                        if (adBoostActive) {
+                            adBoostActive = false;
+                            const v = player.querySelector('video');
+                            if (v) {
+                                const targetSpeed = window.__metubeSpeed || 1;
+                                if (Math.abs(v.playbackRate - targetSpeed) > 0.01) {
+                                    v.playbackRate = targetSpeed;
+                                }
+                                v.muted = wasMutedBeforeAd;
                             }
                         }
-                    } else if (adBoostActive) {
-                        adBoostActive = false;
-                        if (video) {
-                            const targetSpeed = window.__metubeSpeed || 1;
-                            video.playbackRate = targetSpeed;
-                            video.muted = wasMutedBeforeAd;
+                        return;
+                    }
+
+                    const skipBtn = document.querySelector(skipBtnSel);
+                    if (skipBtn) skipBtn.click();
+
+                    const v = player.querySelector('video');
+                    if (v) {
+                        if (!adBoostActive) {
+                            wasMutedBeforeAd = v.muted;
+                            adBoostActive = true;
                         }
+                        if (!v.muted) v.muted = true;
+                        if (v.playbackRate !== 4) v.playbackRate = 4;
                     }
                 };
 
-                // Tutup popup promo sesekali (tiap 2.5 detik)
+                // 3. Set kualitas tertinggi HANYA SEKALI per video baru (bukan setiap 3 detik!)
+                let lastQualityUrl = '';
+                const applyQualityOncePerVideo = () => {
+                    if (!window.__metubeAutoMax || window.__metubeDataSaver) return;
+                    const url = location.href;
+                    if (!url.includes('/watch') || url === lastQualityUrl) return;
+                    try {
+                        const mp = document.getElementById('movie_player');
+                        if (mp && typeof mp.getAvailableQualityLevels === 'function' && typeof mp.setPlaybackQuality === 'function') {
+                            const levels = mp.getAvailableQualityLevels();
+                            if (levels && levels.length > 0) {
+                                lastQualityUrl = url;
+                                // Pilih 1080p jika ada, bukan memaksa 4K/8K yang bikin macet & audio telat
+                                const preferred = levels.includes('hd1080') ? 'hd1080'
+                                    : levels.includes('hd720') ? 'hd720'
+                                    : levels[0];
+                                mp.setPlaybackQuality(preferred);
+                            }
+                        }
+                    } catch (e) {}
+                };
+
                 const dismissPromos = () => {
                     const btns = document.querySelectorAll('ytm-mealbar-promo-renderer button, tp-yt-paper-dialog #dismiss-button button');
                     for (const b of btns) {
@@ -155,37 +175,13 @@ object YouTubeAdBlock {
                     }
                 };
 
-                // 3. Auto kualitas tertinggi
-                const preferMaxQuality = () => {
-                    if (!$qualityFlag) return;
-                    try {
-                        const mp = document.getElementById('movie_player');
-                        if (mp && typeof mp.getAvailableQualityLevels === 'function' && typeof mp.setPlaybackQualityRange === 'function') {
-                            const levels = mp.getAvailableQualityLevels();
-                            if (levels && levels.length > 0) {
-                                const best = levels[0];
-                                mp.setPlaybackQualityRange(best, best);
-                                if (typeof mp.setPlaybackQuality === 'function') {
-                                    mp.setPlaybackQuality(best);
-                                }
-                            }
-                        }
-                    } catch (e) {}
-                };
-
-                setInterval(checkAndSkipAd, 150);
-                setInterval(dismissPromos, 2500);
-                setInterval(preferMaxQuality, 3500);
-
-                document.addEventListener('loadedmetadata', checkAndSkipAd, true);
-                document.addEventListener('playing', checkAndSkipAd, true);
+                setInterval(checkAndSkipAd, 350);
+                setInterval(applyQualityOncePerVideo, 2000);
+                setInterval(dismissPromos, 3500);
 
                 if (document.title && document.title.includes('YouTube')) {
                     document.title = document.title.replace(/YouTube/g, 'MeTube');
                 }
-
-                checkAndSkipAd();
-                setTimeout(preferMaxQuality, 1000);
             })();
         """.trimIndent()
         view.evaluateJavascript(js, null)
