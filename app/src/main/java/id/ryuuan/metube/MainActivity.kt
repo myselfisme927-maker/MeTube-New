@@ -306,6 +306,8 @@ class MainActivity : AppCompatActivity() {
 
         val js = """
             (function() {
+                const prevSpeed = window.__metubeSpeed;
+                const prevSaver = window.__metubeDataSaver;
                 window.__metubeSpeed = $speedVal;
                 window.__metubeLoop = $loopFlag;
                 window.__metubeDataSaver = $saverFlag;
@@ -319,33 +321,22 @@ class MainActivity : AppCompatActivity() {
                     } catch (e) {}
                 }
 
-                const applyPlayerPrefs = () => {
-                    try {
-                        const v = document.querySelector('video');
-                        if (v) {
-                            const player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
-                            const isAd = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
-                            if (!isAd && Math.abs(v.playbackRate - window.__metubeSpeed) > 0.05) {
-                                v.playbackRate = window.__metubeSpeed;
-                            }
-                            v.loop = !!window.__metubeLoop;
+                // Terapkan kecepatan & loop SEKALI saja saat berubah (tidak spam interval agar suara & video tetap sinkron!)
+                try {
+                    const v = document.querySelector('video');
+                    if (v) {
+                        if (prevSpeed !== window.__metubeSpeed || (window.__metubeSpeed !== 1 && Math.abs(v.playbackRate - window.__metubeSpeed) > 0.01)) {
+                            v.playbackRate = window.__metubeSpeed;
                         }
-                        if (window.__metubeDataSaver) {
-                            const mp = document.getElementById('movie_player');
-                            if (mp && typeof mp.setPlaybackQualityRange === 'function') {
-                                mp.setPlaybackQualityRange('small', 'medium');
-                                if (typeof mp.setPlaybackQuality === 'function') {
-                                    mp.setPlaybackQuality('small');
-                                }
-                            }
+                        v.loop = !!window.__metubeLoop;
+                    }
+                    if (window.__metubeDataSaver && !prevSaver) {
+                        const mp = document.getElementById('movie_player');
+                        if (mp && typeof mp.setPlaybackQuality === 'function') {
+                            mp.setPlaybackQuality('small');
                         }
-                    } catch (e) {}
-                };
-
-                if (!window.__metubePrefsLoop) {
-                    window.__metubePrefsLoop = setInterval(applyPlayerPrefs, 1500);
-                }
-                applyPlayerPrefs();
+                    }
+                } catch (e) {}
             })();
         """.trimIndent()
         view.evaluateJavascript(js, null)
@@ -359,6 +350,7 @@ class MainActivity : AppCompatActivity() {
         cm.setAcceptThirdPartyCookies(wv, true)
 
         wv.setBackgroundColor(Color.parseColor("#0A0A0F"))
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         defaultMobileUA = wv.settings.userAgentString.replace("; wv", "").replace("Version/4.0 ", "")
 
         wv.settings.apply {
@@ -460,10 +452,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                if (adBlockEnabled) {
-                    YouTubeAdBlock.injectAdBlockerAndQuality(view, autoMaxQuality && !dataSaverMode)
-                }
-                injectEnhancements(view)
+                // Inject dipindah ke onPageFinished agar decoder & rendering awal tidak tersendat
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -885,7 +874,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAboutDialog() {
         val msg = """
-            Versi: 2.1.0
+            Versi: 2.2.0
             Hak Cipta: © 2027 Ryuuan
 
             Fitur lengkap:
