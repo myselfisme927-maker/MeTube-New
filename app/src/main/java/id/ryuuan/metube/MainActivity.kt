@@ -11,6 +11,8 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.CountDownTimer
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Rational
 import android.view.View
@@ -29,8 +31,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var topBar: LinearLayout
     private lateinit var hubBar: HorizontalScrollView
+    private lateinit var bottomNav: LinearLayout
+    private lateinit var bottomDivider: View
+    private lateinit var splashOverlay: LinearLayout
     private lateinit var btnQualityMode: TextView
     private lateinit var btnPip: TextView
+    private lateinit var navHome: TextView
+    private lateinit var navAnime: TextView
+    private lateinit var navLibrary: TextView
+    private lateinit var navSettings: TextView
     private lateinit var webView: BackgroundWebView
 
     private var adBlockEnabled = true
@@ -78,7 +87,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         window.statusBarColor = Color.parseColor("#0F0F16")
-        window.navigationBarColor = Color.parseColor("#0A0A0F")
+        window.navigationBarColor = Color.parseColor("#0F0F16")
 
         CookieManager.getInstance().setAcceptCookie(true)
 
@@ -86,8 +95,24 @@ class MainActivity : AppCompatActivity() {
         progressBar = findViewById(R.id.progressBar)
         topBar = findViewById(R.id.topBar)
         hubBar = findViewById(R.id.hubBar)
+        bottomNav = findViewById(R.id.bottomNav)
+        bottomDivider = findViewById(R.id.bottomDivider)
+        splashOverlay = findViewById(R.id.splashOverlay)
         btnQualityMode = findViewById(R.id.btnQualityMode)
         btnPip = findViewById(R.id.btnPip)
+        navHome = findViewById(R.id.navHome)
+        navAnime = findViewById(R.id.navAnime)
+        navLibrary = findViewById(R.id.navLibrary)
+        navSettings = findViewById(R.id.navSettings)
+
+        // Animasi fade-out Splash Screen setelah 1.1 detik
+        Handler(Looper.getMainLooper()).postDelayed({
+            splashOverlay.animate()
+                .alpha(0f)
+                .setDuration(420)
+                .withEndAction { splashOverlay.visibility = View.GONE }
+                .start()
+        }, 1100L)
 
         webView = createWebView()
         webContainer.addView(
@@ -113,12 +138,15 @@ class MainActivity : AppCompatActivity() {
 
         // Hub Hiburan & Anime Resmi Gratis
         findViewById<TextView>(R.id.chipHome).setOnClickListener {
+            highlightNav(0)
             webView.loadUrl(if (desktopMode) desktopUrl else mobileUrl)
         }
         findViewById<TextView>(R.id.chipMuse).setOnClickListener {
+            highlightNav(1)
             webView.loadUrl("https://www.youtube.com/@MuseIndonesia")
         }
         findViewById<TextView>(R.id.chipAniOne).setOnClickListener {
+            highlightNav(1)
             webView.loadUrl("https://www.youtube.com/@AniOneAsia")
         }
         findViewById<TextView>(R.id.chipLofi).setOnClickListener {
@@ -131,13 +159,51 @@ class MainActivity : AppCompatActivity() {
             webView.loadUrl("https://www.youtube.com/results?search_query=podcast+indonesia+terbaru")
         }
         findViewById<TextView>(R.id.chipBookmarks).setOnClickListener {
-            showBookmarksDialog()
+            highlightNav(2)
+            showLibraryDialog()
+        }
+
+        // Bottom Navigation Bar
+        navHome.setOnClickListener {
+            highlightNav(0)
+            webView.loadUrl(if (desktopMode) desktopUrl else mobileUrl)
+        }
+        navAnime.setOnClickListener {
+            highlightNav(1)
+            showAnimeHubDialog()
+        }
+        navLibrary.setOnClickListener {
+            highlightNav(2)
+            showLibraryDialog()
+        }
+        navSettings.setOnClickListener {
+            highlightNav(3)
+            showMainMenu()
         }
 
         updateQualityBadge()
 
         val startUrl = intent?.dataString ?: mobileUrl
         webView.loadUrl(startUrl)
+    }
+
+    private fun highlightNav(activeIndex: Int) {
+        val activeColor = Color.parseColor("#FF4D6A")
+        val inactiveColor = Color.parseColor("#94A3B8")
+        val items = listOf(navHome, navAnime, navLibrary, navSettings)
+        items.forEachIndexed { idx, tv ->
+            tv.setTextColor(if (idx == activeIndex) activeColor else inactiveColor)
+            tv.setTypeface(null, if (idx == activeIndex) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        }
+    }
+
+    private fun setChromeVisible(visible: Boolean) {
+        val v = if (visible) View.VISIBLE else View.GONE
+        topBar.visibility = v
+        hubBar.visibility = v
+        bottomNav.visibility = v
+        bottomDivider.visibility = v
+        if (!visible) progressBar.visibility = View.GONE
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -187,12 +253,9 @@ class MainActivity : AppCompatActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
-            topBar.visibility = View.GONE
-            hubBar.visibility = View.GONE
-            progressBar.visibility = View.GONE
+            setChromeVisible(false)
         } else if (customView == null) {
-            topBar.visibility = View.VISIBLE
-            hubBar.visibility = View.VISIBLE
+            setChromeVisible(true)
         }
     }
 
@@ -328,8 +391,7 @@ class MainActivity : AppCompatActivity() {
                 originalOrientation = requestedOrientation
                 customView = view
                 customViewCallback = callback
-                topBar.visibility = View.GONE
-                hubBar.visibility = View.GONE
+                setChromeVisible(false)
 
                 val decor = window.decorView as FrameLayout
                 fullscreenContainer = FrameLayout(this@MainActivity).apply {
@@ -410,6 +472,7 @@ class MainActivity : AppCompatActivity() {
                     YouTubeAdBlock.injectAdBlockerAndQuality(view, autoMaxQuality && !dataSaverMode)
                 }
                 injectEnhancements(view)
+                recordHistoryIfVideo(url, view?.title)
             }
 
             override fun onReceivedError(
@@ -465,6 +528,25 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(if (targetUrl.startsWith("http")) targetUrl else if (desktopMode) desktopUrl else mobileUrl)
         val label = if (desktopMode) "Mode Desktop MAX aktif (buka Gear untuk 1080p/2K/4K)" else "Mode Mobile HD aktif"
         Toast.makeText(this, label, Toast.LENGTH_LONG).show()
+    }
+
+    private fun showAnimeHubDialog() {
+        val options = arrayOf(
+            "Muse Indonesia (Anime Gratis Resmi)",
+            "Ani-One Asia (Anime Gratis Resmi)",
+            "Cari Anime Sub Indo di YouTube"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Hub Anime Resmi Gratis")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> webView.loadUrl("https://www.youtube.com/@MuseIndonesia")
+                    1 -> webView.loadUrl("https://www.youtube.com/@AniOneAsia")
+                    2 -> webView.loadUrl("https://www.youtube.com/results?search_query=anime+sub+indo+muse+indonesia")
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
     }
 
     private fun showQualityDialog() {
@@ -588,9 +670,9 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // --- BOOKMARKS LOKAL (TANPA LOGIN) ---
-    private fun loadBookmarks(): JSONArray {
-        val prefs = getSharedPreferences("metube_bookmarks", Context.MODE_PRIVATE)
+    // --- BOOKMARKS & RIWAYAT LOKAL (TANPA LOGIN) ---
+    private fun loadJsonList(prefName: String): JSONArray {
+        val prefs = getSharedPreferences(prefName, Context.MODE_PRIVATE)
         val raw = prefs.getString("items", "[]") ?: "[]"
         return try {
             JSONArray(raw)
@@ -599,11 +681,83 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveBookmarks(arr: JSONArray) {
-        getSharedPreferences("metube_bookmarks", Context.MODE_PRIVATE)
+    private fun saveJsonList(prefName: String, arr: JSONArray) {
+        getSharedPreferences(prefName, Context.MODE_PRIVATE)
             .edit()
             .putString("items", arr.toString())
             .apply()
+    }
+
+    private fun recordHistoryIfVideo(url: String?, rawTitle: String?) {
+        if (url.isNullOrBlank()) return
+        if (!url.contains("/watch") && !url.contains("/shorts/")) return
+        val cleanTitle = (rawTitle ?: "Video MeTube")
+            .replace(" - YouTube", "")
+            .replace(" - MeTube", "")
+            .trim()
+            .take(64)
+        if (cleanTitle.isEmpty()) return
+
+        val oldArr = loadJsonList("metube_history")
+        val newArr = JSONArray()
+        newArr.put(JSONObject().apply {
+            put("title", cleanTitle)
+            put("url", url)
+        })
+        for (i in 0 until oldArr.length()) {
+            if (newArr.length() >= 30) break
+            val o = oldArr.optJSONObject(i) ?: continue
+            if (o.optString("url") != url) newArr.put(o)
+        }
+        saveJsonList("metube_history", newArr)
+    }
+
+    private fun showLibraryDialog() {
+        val bmCount = loadJsonList("metube_bookmarks").length()
+        val histCount = loadJsonList("metube_history").length()
+        val items = arrayOf(
+            "Simpan Video Ini (Bookmark)",
+            "Daftar Tonton Nanti ($bmCount)",
+            "Riwayat Tontonan Lokal ($histCount)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Koleksi MeTube")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> promptSaveCurrentBookmark()
+                    1 -> showBookmarksDialog()
+                    2 -> showHistoryDialog()
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    private fun showHistoryDialog() {
+        val arr = loadJsonList("metube_history")
+        if (arr.length() == 0) {
+            AlertDialog.Builder(this)
+                .setTitle("Riwayat Tontonan Lokal")
+                .setMessage("Belum ada riwayat video. Putar video dulu nanti otomatis tersimpan di sini.")
+                .setPositiveButton("Oke", null)
+                .show()
+            return
+        }
+        val labels = Array(arr.length()) { i ->
+            arr.getJSONObject(i).optString("title", "Video")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Riwayat Lokal (${arr.length()})")
+            .setItems(labels) { _, idx ->
+                val target = arr.getJSONObject(idx).optString("url", mobileUrl)
+                webView.loadUrl(target)
+            }
+            .setNeutralButton("Hapus Riwayat") { _, _ ->
+                saveJsonList("metube_history", JSONArray())
+                Toast.makeText(this, "Riwayat lokal dibersihkan", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
     }
 
     private fun promptSaveCurrentBookmark() {
@@ -614,14 +768,14 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Simpan ke Kategori")
             .setItems(categories) { _, which ->
-                val arr = loadBookmarks()
+                val arr = loadJsonList("metube_bookmarks")
                 val obj = JSONObject().apply {
                     put("title", title.take(60))
                     put("url", url)
                     put("category", categories[which])
                 }
                 arr.put(obj)
-                saveBookmarks(arr)
+                saveJsonList("metube_bookmarks", arr)
                 Toast.makeText(this, "Tersimpan di [${categories[which]}]", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Batal", null)
@@ -629,7 +783,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showBookmarksDialog() {
-        val arr = loadBookmarks()
+        val arr = loadJsonList("metube_bookmarks")
         if (arr.length() == 0) {
             AlertDialog.Builder(this)
                 .setTitle("Simpanan / Tonton Nanti")
@@ -653,7 +807,7 @@ class MainActivity : AppCompatActivity() {
             }
             .setPositiveButton("+ Simpan Ini") { _, _ -> promptSaveCurrentBookmark() }
             .setNeutralButton("Hapus Semua") { _, _ ->
-                saveBookmarks(JSONArray())
+                saveJsonList("metube_bookmarks", JSONArray())
                 Toast.makeText(this, "Semua simpanan dihapus", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Tutup", null)
@@ -664,14 +818,14 @@ class MainActivity : AppCompatActivity() {
         val timerText = if (sleepRemainingMinutes > 0) " (sisa $sleepRemainingMinutes mnt)" else ""
         val items = arrayOf(
             "Simpan Video Ini (Bookmark)",
-            "Daftar Tonton Nanti (${loadBookmarks().length()})",
+            "Koleksi & Riwayat Lokal",
             "Kecepatan (${playbackSpeed}x) & Loop (${if (loopEnabled) "ON" else "OFF"})",
             "Sleep Timer Otomatis$timerText",
             "Jendela Pop-up (PiP) Sekarang",
             "Audio Latar Belakang: ${if (backgroundAudioEnabled) "AKTIF" else "Mati"}",
             "Auto Pop-up saat tekan Home: ${if (autoPipOnHome) "AKTIF" else "Mati"}",
             "Resolusi & Hemat Kuota",
-            "Ad-Blocker: ${if (adBlockEnabled) "AKTIF" else "Mati"} ($blockedCount blokir)",
+            "Ad-Blocker Stabil: ${if (adBlockEnabled) "AKTIF" else "Mati"} ($blockedCount blokir)",
             "Bersihkan Cache",
             "Bagikan Video",
             "Tentang MeTube By Ryuuan"
@@ -681,7 +835,7 @@ class MainActivity : AppCompatActivity() {
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> promptSaveCurrentBookmark()
-                    1 -> showBookmarksDialog()
+                    1 -> showLibraryDialog()
                     2 -> showSpeedAndLoopDialog()
                     3 -> showSleepTimerDialog()
                     4 -> enterPipMode()
@@ -731,17 +885,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAboutDialog() {
         val msg = """
-            Versi: 2.0.0
+            Versi: 2.1.0
             Hak Cipta: © 2027 Ryuuan
 
             Fitur lengkap:
-            • Blokir iklan cepat & auto-skip
+            • Splash Screen & Bottom Navigation Bar native
+            • Riwayat tontonan & Bookmark lokal tanpa login
+            • Blokir iklan stabil (anti macet tengah video)
             • Jendela Pop-up (PiP) & Audio Latar Belakang
             • Sleep Timer otomatis
-            • Bookmark / Tonton Nanti lokal tanpa login
             • Kontrol kecepatan 0.5x–3x & Auto-Loop
-            • Hub shortcut hiburan & anime resmi gratis
-            • Mode HD / Desktop MAX / Hemat Kuota (240p/360p)
+            • Hub anime resmi gratis & Mode Hemat Kuota
             • Layar penuh landscape otomatis
 
             Iklan terblokir sesi ini: $blockedCount
@@ -761,8 +915,7 @@ class MainActivity : AppCompatActivity() {
         customView = null
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
-        topBar.visibility = View.VISIBLE
-        hubBar.visibility = View.VISIBLE
+        setChromeVisible(true)
         requestedOrientation = originalOrientation
         window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
