@@ -11,8 +11,8 @@ android {
         applicationId = "id.ryuuan.metube"
         minSdk = 21
         targetSdk = 34
-        versionCode = 250
-        versionName = "2.5.0"
+        versionCode = 260
+        versionName = "2.6.0"
     }
 
     buildTypes {
@@ -32,4 +32,6 @@ android {
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.media:media:1.7.0")
 }
