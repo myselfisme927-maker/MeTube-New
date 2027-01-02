@@ -70,6 +70,7 @@ class MainActivity : AppCompatActivity() {
     private var backgroundAudioEnabled = true
     private var autoPipOnHome = false
     private var focusModeEnabled = false
+    private var showQuickBar = false
     private var touchLocked = false
     private var playbackSpeed = 1.0f
     private var loopEnabled = false
@@ -89,6 +90,8 @@ class MainActivity : AppCompatActivity() {
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var fullscreenContainer: FrameLayout? = null
+    private var fsLockBtn: ImageButton? = null
+    private var fsLockOverlay: FrameLayout? = null
     private var originalOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
     private val mobileUrl = "https://m.youtube.com"
@@ -155,6 +158,8 @@ class MainActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences("metube_prefs", Context.MODE_PRIVATE)
         focusModeEnabled = prefs.getBoolean("focus_mode", false)
+        showQuickBar = prefs.getBoolean("show_quick_bar", false)
+        quickActionBar.visibility = if (showQuickBar) View.VISIBLE else View.GONE
 
         // Animasi fade-out Splash Screen setelah 1.0 detik
         mainHandler.postDelayed({
@@ -298,7 +303,7 @@ class MainActivity : AppCompatActivity() {
         val v = if (visible) View.VISIBLE else View.GONE
         topBar.visibility = v
         hubBar.visibility = v
-        quickActionBar.visibility = v
+        quickActionBar.visibility = if (visible && showQuickBar) View.VISIBLE else View.GONE
         bottomNav.visibility = v
         bottomDivider.visibility = v
         if (!visible) progressBar.visibility = View.GONE
@@ -348,7 +353,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun setTouchLock(lock: Boolean) {
         touchLocked = lock
-        touchLockOverlay.visibility = if (lock) View.VISIBLE else View.GONE
+        if (customView != null) {
+            fsLockOverlay?.visibility = if (lock) View.VISIBLE else View.GONE
+            fsLockBtn?.visibility = if (lock) View.GONE else View.VISIBLE
+            touchLockOverlay.visibility = View.GONE
+        } else {
+            touchLockOverlay.visibility = if (lock) View.VISIBLE else View.GONE
+            fsLockOverlay?.visibility = View.GONE
+        }
         updateQuickBarState()
         Toast.makeText(
             this,
@@ -887,6 +899,75 @@ class MainActivity : AppCompatActivity() {
                     setBackgroundColor(Color.BLACK)
                     addView(
                         view,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    // Tombol gembok mengambang di pojok kanan atas saat layar penuh
+                    val lockLp = FrameLayout.LayoutParams(
+                        (38 * resources.displayMetrics.density).toInt(),
+                        (38 * resources.displayMetrics.density).toInt(),
+                        Gravity.TOP or Gravity.END
+                    ).apply {
+                        topMargin = (14 * resources.displayMetrics.density).toInt()
+                        marginEnd = (16 * resources.displayMetrics.density).toInt()
+                    }
+                    fsLockBtn = ImageButton(this@MainActivity).apply {
+                        setImageResource(R.drawable.ic_lock)
+                        setBackgroundResource(R.drawable.bg_lock_pill)
+                        val pad = (9 * resources.displayMetrics.density).toInt()
+                        setPadding(pad, pad, pad, pad)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        alpha = 0.72f
+                        setOnClickListener { setTouchLock(true) }
+                    }
+                    addView(fsLockBtn, lockLp)
+
+                    // Overlay kunci layar khusus saat mode layar penuh
+                    fsLockOverlay = FrameLayout(this@MainActivity).apply {
+                        setBackgroundColor(Color.parseColor("#33000000"))
+                        isClickable = true
+                        isFocusable = true
+                        visibility = View.GONE
+                        val pill = LinearLayout(this@MainActivity).apply {
+                            setBackgroundResource(R.drawable.bg_lock_pill)
+                            gravity = Gravity.CENTER_VERTICAL
+                            orientation = LinearLayout.HORIZONTAL
+                            val hp = (16 * resources.displayMetrics.density).toInt()
+                            val vp = (10 * resources.displayMetrics.density).toInt()
+                            setPadding(hp, vp, hp, vp)
+                            addView(ImageView(this@MainActivity).apply {
+                                setImageResource(R.drawable.ic_lock)
+                                setColorFilter(Color.parseColor("#FF6B84"))
+                                val sz = (16 * resources.displayMetrics.density).toInt()
+                                layoutParams = LinearLayout.LayoutParams(sz, sz)
+                            })
+                            addView(TextView(this@MainActivity).apply {
+                                text = "Layar Terkunci • Ketuk untuk Buka"
+                                setTextColor(Color.WHITE)
+                                textSize = 12f
+                                setTypeface(null, android.graphics.Typeface.BOLD)
+                                val lp = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT
+                                )
+                                lp.marginStart = (8 * resources.displayMetrics.density).toInt()
+                                layoutParams = lp
+                            })
+                            setOnClickListener { setTouchLock(false) }
+                        }
+                        val pillLp = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                        ).apply {
+                            bottomMargin = (28 * resources.displayMetrics.density).toInt()
+                        }
+                        addView(pill, pillLp)
+                    }
+                    addView(
+                        fsLockOverlay,
                         FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -1480,6 +1561,25 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             setTouchLock(true)
         }
+        val btnToggleBar = view.findViewById<TextView>(R.id.sheetBtnToggleBar)
+        fun refreshToggleBar() {
+            btnToggleBar.text = if (showQuickBar) "Bar Cepat Bawah Video: TAMPIL" else "Bar Cepat Bawah Video: Tersembunyi"
+            btnToggleBar.setBackgroundResource(if (showQuickBar) R.drawable.bg_quick_btn_active else R.drawable.bg_quick_btn)
+            btnToggleBar.setTextColor(Color.parseColor(if (showQuickBar) "#FF6B84" else "#CBD5E1"))
+        }
+        refreshToggleBar()
+        btnToggleBar.setOnClickListener {
+            showQuickBar = !showQuickBar
+            getSharedPreferences("metube_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("show_quick_bar", showQuickBar)
+                .apply()
+            if (customView == null) {
+                quickActionBar.visibility = if (showQuickBar) View.VISIBLE else View.GONE
+            }
+            refreshToggleBar()
+        }
+
         view.findViewById<TextView>(R.id.sheetBtnUpdate).setOnClickListener {
             dialog.dismiss()
             AppUpdater.checkForUpdate(this, silentIfUpToDate = false)
@@ -1531,6 +1631,10 @@ class MainActivity : AppCompatActivity() {
         val decor = window.decorView as FrameLayout
         decor.removeView(container)
         fullscreenContainer = null
+        fsLockBtn = null
+        fsLockOverlay = null
+        touchLocked = false
+        touchLockOverlay.visibility = View.GONE
         customView = null
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
