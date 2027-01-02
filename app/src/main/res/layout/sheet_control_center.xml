@@ -413,6 +413,18 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
+        <!-- Toggle Bar Cepat Bawah Video -->
+        <TextView
+            android:id="@+id/sheetBtnToggleBar"
+            android:layout_width="match_parent"
+            android:layout_height="36dp"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_quick_btn"
+            android:gravity="center"
+            android:text="Bar Cepat Bawah Video: Tersembunyi"
+            android:textColor="#CBD5E1"
+            android:textSize="11sp" />
+
         <!-- Footer Update & About -->
         <LinearLayout
             android:layout_width="match_parent"
