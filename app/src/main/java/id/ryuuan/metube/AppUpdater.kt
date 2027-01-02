@@ -1,5 +1,6 @@
 package id.ryuuan.metube
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -16,7 +17,6 @@ import java.net.URL
 
 object AppUpdater {
 
-    // Edit file update.json di repo GitHub kamu setiap kali rilis versi baru!
     const val UPDATE_JSON_URL =
         "https://raw.githubusercontent.com/myselfisme927-maker/MeTube-New/main/update.json"
 
@@ -33,21 +33,28 @@ object AppUpdater {
                 pInfo.versionCode
             }
         } catch (_: Exception) {
-            230
+            240
         }
     }
 
     fun getCurrentVersionName(context: Context): String {
         return try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.0"
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.4.0"
         } catch (_: Exception) {
-            "2.3.0"
+            "2.4.0"
         }
+    }
+
+    private fun isActivityAlive(context: Context): Boolean {
+        if (context is Activity) {
+            return !context.isFinishing && !context.isDestroyed
+        }
+        return true
     }
 
     fun checkForUpdate(context: Context, silentIfUpToDate: Boolean) {
         val mainHandler = Handler(Looper.getMainLooper())
-        if (!silentIfUpToDate) {
+        if (!silentIfUpToDate && isActivityAlive(context)) {
             Toast.makeText(context, "Memeriksa pembaruan MeTube...", Toast.LENGTH_SHORT).show()
         }
 
@@ -62,21 +69,24 @@ object AppUpdater {
                     useCaches = false
                 }
 
-                if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                // Simpan statusCode DI BACKGROUND THREAD agar tidak NetworkOnMainThreadException!
+                val statusCode = conn.responseCode
+                if (statusCode != HttpURLConnection.HTTP_OK) {
                     if (!silentIfUpToDate) {
                         mainHandler.post {
-                            Toast.makeText(
-                                context,
-                                "Belum ada info update (HTTP ${conn?.responseCode})",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            if (isActivityAlive(context)) {
+                                Toast.makeText(
+                                    context,
+                                    "Belum ada info update (HTTP $statusCode)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     }
                     return@Thread
                 }
 
-                val reader = BufferedReader(InputStreamReader(conn.inputStream))
-                val body = reader.use { it.readText() }
+                val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                 val json = JSONObject(body)
 
                 val remoteCode = json.optInt("versionCode", 0)
@@ -93,6 +103,7 @@ object AppUpdater {
                 val localName = getCurrentVersionName(context)
 
                 mainHandler.post {
+                    if (!isActivityAlive(context)) return@post
                     if (remoteCode > localCode) {
                         showUpdateDialog(
                             context = context,
@@ -113,11 +124,13 @@ object AppUpdater {
             } catch (_: Exception) {
                 if (!silentIfUpToDate) {
                     mainHandler.post {
-                        Toast.makeText(
-                            context,
-                            "Gagal memeriksa update. Pastikan koneksi internet aktif.",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        if (isActivityAlive(context)) {
+                            Toast.makeText(
+                                context,
+                                "Gagal memeriksa update. Pastikan koneksi internet aktif.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 }
             } finally {
@@ -134,6 +147,7 @@ object AppUpdater {
         downloadUrl: String,
         forceUpdate: Boolean
     ) {
+        if (!isActivityAlive(context)) return
         val message = """
             Versi baru tersedia!
 
