@@ -36,8 +36,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.android.material.bottomsheet.BottomSheetDialog
-import org.json.JSONArray
-import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
@@ -91,6 +93,7 @@ class MainActivity : AppCompatActivity() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val dbExecutor = Executors.newSingleThreadExecutor()
     private val bgResumeRunnables = mutableListOf<Runnable>()
 
     private val mediaCommandReceiver = object : BroadcastReceiver() {
@@ -411,6 +414,9 @@ class MainActivity : AppCompatActivity() {
         updateQualityBadge()
         updateShieldBadge(force = true)
         updateQuickBarState()
+        dbExecutor.execute {
+            MeTubeDatabase.migrateFromLegacyPrefsIfNeeded(this)
+        }
         requestNotificationPermissionIfNeeded()
         ContextCompat.registerReceiver(
             this,
@@ -561,17 +567,17 @@ class MainActivity : AppCompatActivity() {
         if (prefs.getBoolean("seen_welcome_250", false)) return
         prefs.edit().putBoolean("seen_welcome_250", true).apply()
         val msg = """
-            Selamat datang di MeTube By Ryuuan v2.5.0!
+            Selamat datang di MeTube By Ryuuan v3.0.0!
 
             Fitur utama yang langsung bisa kamu pakai:
-            • Perisai Hijau (atas): Jumlah iklan terblokir otomatis
-            • Bar Cepat (bawah video): Speed, Loop, -10s/+10s/+30s, Timer, Fokus & Kunci Layar
-            • Tombol PiP: Jendela mengambang fleksibel
-            • Audio Latar: Tetap jalan meski keluar aplikasi
-            • Tab Kontrol: Buka Control Center modern
+            • Gesture Fullscreen: Swipe kiri (kecerahan) & kanan (volume)
+            • Notifikasi Media: Tombol -10d, Play/Pause, +10d
+            • Koleksi SQLite (Room): Playlist custom & pencarian instan
+            • Control Center: Bottom Sheet halus (swipe turun)
+            • Live Ad-Blocker, PiP fleksibel & Touch Lock
         """.trimIndent()
         AlertDialog.Builder(this)
-            .setTitle("MeTube By Ryuuan v2.5.0")
+            .setTitle("MeTube By Ryuuan v3.0.0")
             .setMessage(msg)
             .setPositiveButton("Mantap, Mulai!") { _, _ -> }
             .setNeutralButton("Buka Kontrol") { _, _ -> showMainMenu() }
@@ -621,6 +627,7 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {}
         cancelPendingBgResumes()
         sleepTimer?.cancel()
+        dbExecutor.shutdown()
         BackgroundAudioService.stop(this)
         releaseWakeLock()
         try {
@@ -1466,22 +1473,13 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // --- BOOKMARKS & RIWAYAT LOKAL (TANPA LOGIN) ---
-    private fun loadJsonList(prefName: String): JSONArray {
-        val prefs = getSharedPreferences(prefName, Context.MODE_PRIVATE)
-        val raw = prefs.getString("items", "[]") ?: "[]"
+    // --- BOOKMARKS, PLAYLIST & RIWAYAT LOKAL (ROOM SQLITE) ---
+    private fun formatTimestamp(ts: Long): String {
         return try {
-            JSONArray(raw)
+            SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(ts))
         } catch (_: Exception) {
-            JSONArray()
+            ""
         }
-    }
-
-    private fun saveJsonList(prefName: String, arr: JSONArray) {
-        getSharedPreferences(prefName, Context.MODE_PRIVATE)
-            .edit()
-            .putString("items", arr.toString())
-            .apply()
     }
 
     private fun recordHistoryIfVideo(url: String?, rawTitle: String?) {
@@ -1491,123 +1489,284 @@ class MainActivity : AppCompatActivity() {
             .replace(" - YouTube", "")
             .replace(" - MeTube", "")
             .trim()
-            .take(64)
+            .take(80)
         if (cleanTitle.isEmpty()) return
 
-        val oldArr = loadJsonList("metube_history")
-        val newArr = JSONArray()
-        newArr.put(JSONObject().apply {
-            put("title", cleanTitle)
-            put("url", url)
-        })
-        for (i in 0 until oldArr.length()) {
-            if (newArr.length() >= 30) break
-            val o = oldArr.optJSONObject(i) ?: continue
-            if (o.optString("url") != url) newArr.put(o)
+        dbExecutor.execute {
+            try {
+                MeTubeDatabase.getInstance(this).dao().upsertHistory(
+                    HistoryEntity(
+                        url = url,
+                        title = cleanTitle,
+                        watchedAt = System.currentTimeMillis()
+                    )
+                )
+            } catch (_: Exception) {
+            }
         }
-        saveJsonList("metube_history", newArr)
     }
 
     private fun showLibraryDialog() {
-        val bmCount = loadJsonList("metube_bookmarks").length()
-        val histCount = loadJsonList("metube_history").length()
-        val items = arrayOf(
-            "Simpan Video Ini (Bookmark)",
-            "Daftar Tonton Nanti ($bmCount)",
-            "Riwayat Tontonan Lokal ($histCount)"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Koleksi MeTube")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> promptSaveCurrentBookmark()
-                    1 -> showBookmarksDialog()
-                    2 -> showHistoryDialog()
-                }
+        dbExecutor.execute {
+            val dao = MeTubeDatabase.getInstance(this).dao()
+            val bmCount = dao.countBookmarks()
+            val histCount = dao.countHistory()
+            val playlistCount = dao.getPlaylists().size
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                val items = arrayOf(
+                    "Simpan Video Ini (ke Playlist)",
+                    "Playlist & Simpanan ($bmCount video • $playlistCount folder)",
+                    "Riwayat Tontonan SQLite ($histCount)",
+                    "Cari di Koleksi (Bookmark & Riwayat)"
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("Koleksi MeTube (SQLite)")
+                    .setItems(items) { _, which ->
+                        when (which) {
+                            0 -> promptSaveCurrentBookmark()
+                            1 -> showBookmarksDialog()
+                            2 -> showHistoryDialog()
+                            3 -> showSearchLibraryDialog()
+                        }
+                    }
+                    .setNegativeButton("Tutup", null)
+                    .show()
             }
-            .setNegativeButton("Tutup", null)
-            .show()
+        }
     }
 
     private fun showHistoryDialog() {
-        val arr = loadJsonList("metube_history")
-        if (arr.length() == 0) {
-            AlertDialog.Builder(this)
-                .setTitle("Riwayat Tontonan Lokal")
-                .setMessage("Belum ada riwayat video. Putar video dulu nanti otomatis tersimpan di sini.")
-                .setPositiveButton("Oke", null)
-                .show()
-            return
-        }
-        val labels = Array(arr.length()) { i ->
-            arr.getJSONObject(i).optString("title", "Video")
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Riwayat Lokal (${arr.length()})")
-            .setItems(labels) { _, idx ->
-                val target = arr.getJSONObject(idx).optString("url", mobileUrl)
-                webView.loadUrl(target)
+        dbExecutor.execute {
+            val list = MeTubeDatabase.getInstance(this).dao().getRecentHistory(500)
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (list.isEmpty()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Riwayat Tontonan Lokal")
+                        .setMessage("Belum ada riwayat video. Putar video dulu nanti otomatis tersimpan di SQLite.")
+                        .setPositiveButton("Oke", null)
+                        .show()
+                    return@post
+                }
+                val labels = Array(list.size) { i ->
+                    val item = list[i]
+                    "${item.title}\n${formatTimestamp(item.watchedAt)}"
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Riwayat Lokal (${list.size})")
+                    .setItems(labels) { _, idx ->
+                        webView.loadUrl(list[idx].url)
+                    }
+                    .setPositiveButton("Cari") { _, _ -> showSearchLibraryDialog() }
+                    .setNeutralButton("Hapus Semua") { _, _ ->
+                        dbExecutor.execute {
+                            MeTubeDatabase.getInstance(this).dao().clearHistory()
+                            mainHandler.post {
+                                Toast.makeText(this, "Riwayat lokal dibersihkan", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    .setNegativeButton("Tutup", null)
+                    .show()
             }
-            .setNeutralButton("Hapus Riwayat") { _, _ ->
-                saveJsonList("metube_history", JSONArray())
-                Toast.makeText(this, "Riwayat lokal dibersihkan", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Tutup", null)
-            .show()
+        }
     }
 
     private fun promptSaveCurrentBookmark() {
         val url = webView.url ?: return
-        val title = (webView.title ?: "Video MeTube").replace(" - YouTube", "").replace(" - MeTube", "")
-        val categories = arrayOf("Musik", "Anime", "Belajar", "Hiburan", "Lainnya")
+        val title = (webView.title ?: "Video MeTube")
+            .replace(" - YouTube", "")
+            .replace(" - MeTube", "")
+            .trim()
+            .take(80)
+            .ifBlank { "Video MeTube" }
 
+        dbExecutor.execute {
+            val existing = MeTubeDatabase.getInstance(this).dao().getPlaylists()
+            val defaults = listOf("Musik", "Anime", "Belajar", "Hiburan", "Lainnya")
+            val merged = (existing + defaults).distinct().toMutableList()
+            merged.add("+ Buat Playlist Baru...")
+
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                AlertDialog.Builder(this)
+                    .setTitle("Simpan ke Playlist")
+                    .setItems(merged.toTypedArray()) { _, which ->
+                        if (which == merged.lastIndex) {
+                            promptNewPlaylistAndSave(title, url)
+                        } else {
+                            saveBookmarkToDb(title, url, merged[which])
+                        }
+                    }
+                    .setNegativeButton("Batal", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun promptNewPlaylistAndSave(title: String, url: String) {
+        val input = EditText(this).apply {
+            hint = "Nama playlist baru (mis. Favorit Malam)"
+            setSingleLine(true)
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
         AlertDialog.Builder(this)
-            .setTitle("Simpan ke Kategori")
-            .setItems(categories) { _, which ->
-                val arr = loadJsonList("metube_bookmarks")
-                val obj = JSONObject().apply {
-                    put("title", title.take(60))
-                    put("url", url)
-                    put("category", categories[which])
+            .setTitle("Buat Playlist Baru")
+            .setView(input)
+            .setPositiveButton("Simpan") { _, _ ->
+                val name = input.text?.toString()?.trim()?.take(40).orEmpty()
+                if (name.isEmpty()) {
+                    Toast.makeText(this, "Nama playlist tidak boleh kosong", Toast.LENGTH_SHORT).show()
+                } else {
+                    saveBookmarkToDb(title, url, name)
                 }
-                arr.put(obj)
-                saveJsonList("metube_bookmarks", arr)
-                Toast.makeText(this, "Tersimpan di [${categories[which]}]", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Batal", null)
             .show()
     }
 
+    private fun saveBookmarkToDb(title: String, url: String, playlist: String) {
+        dbExecutor.execute {
+            MeTubeDatabase.getInstance(this).dao().insertBookmark(
+                BookmarkEntity(title = title, url = url, playlist = playlist)
+            )
+            mainHandler.post {
+                Toast.makeText(this, "Tersimpan di [$playlist]", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     private fun showBookmarksDialog() {
-        val arr = loadJsonList("metube_bookmarks")
-        if (arr.length() == 0) {
-            AlertDialog.Builder(this)
-                .setTitle("Simpanan / Tonton Nanti")
-                .setMessage("Belum ada video tersimpan. Simpan video yang sedang dibuka sekarang?")
-                .setPositiveButton("Simpan Video Ini") { _, _ -> promptSaveCurrentBookmark() }
-                .setNegativeButton("Tutup", null)
-                .show()
-            return
+        dbExecutor.execute {
+            val dao = MeTubeDatabase.getInstance(this).dao()
+            val playlists = dao.getPlaylists()
+            val total = dao.countBookmarks()
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (total == 0) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Playlist & Simpanan")
+                        .setMessage("Belum ada video tersimpan. Simpan video yang sedang dibuka sekarang?")
+                        .setPositiveButton("Simpan Video Ini") { _, _ -> promptSaveCurrentBookmark() }
+                        .setNegativeButton("Tutup", null)
+                        .show()
+                    return@post
+                }
+                val options = mutableListOf("Semua Simpanan ($total)")
+                options.addAll(playlists)
+                AlertDialog.Builder(this)
+                    .setTitle("Pilih Playlist")
+                    .setItems(options.toTypedArray()) { _, idx ->
+                        if (idx == 0) {
+                            showBookmarkList(null)
+                        } else {
+                            showBookmarkList(playlists[idx - 1])
+                        }
+                    }
+                    .setPositiveButton("+ Simpan Ini") { _, _ -> promptSaveCurrentBookmark() }
+                    .setNeutralButton("Hapus Semua") { _, _ ->
+                        dbExecutor.execute {
+                            MeTubeDatabase.getInstance(this).dao().clearBookmarks()
+                            mainHandler.post {
+                                Toast.makeText(this, "Semua simpanan dihapus", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    .setNegativeButton("Tutup", null)
+                    .show()
+            }
         }
+    }
 
-        val labels = Array(arr.length()) { i ->
-            val o = arr.getJSONObject(i)
-            "[${o.optString("category", "Lainnya")}] ${o.optString("title", "Video")}"
+    private fun showBookmarkList(playlist: String?) {
+        dbExecutor.execute {
+            val dao = MeTubeDatabase.getInstance(this).dao()
+            val list = if (playlist == null) dao.getAllBookmarks() else dao.getBookmarksByPlaylist(playlist)
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (list.isEmpty()) {
+                    Toast.makeText(this, "Playlist kosong", Toast.LENGTH_SHORT).show()
+                    return@post
+                }
+                val labels = Array(list.size) { i ->
+                    val b = list[i]
+                    if (playlist == null) "[${b.playlist}] ${b.title}" else b.title
+                }
+                val builder = AlertDialog.Builder(this)
+                    .setTitle(playlist ?: "Semua Simpanan (${list.size})")
+                    .setItems(labels) { _, idx -> webView.loadUrl(list[idx].url) }
+                    .setPositiveButton("+ Simpan Ini") { _, _ -> promptSaveCurrentBookmark() }
+                    .setNegativeButton("Tutup", null)
+
+                if (playlist != null) {
+                    builder.setNeutralButton("Hapus Playlist") { _, _ ->
+                        dbExecutor.execute {
+                            MeTubeDatabase.getInstance(this).dao().deletePlaylist(playlist)
+                            mainHandler.post {
+                                Toast.makeText(this, "Playlist [$playlist] dihapus", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+                builder.show()
+            }
         }
+    }
 
+    private fun showSearchLibraryDialog() {
+        val input = EditText(this).apply {
+            hint = "Ketik judul video atau nama playlist..."
+            setSingleLine(true)
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
         AlertDialog.Builder(this)
-            .setTitle("Simpanan Lokal (${arr.length()})")
-            .setItems(labels) { _, idx ->
-                val target = arr.getJSONObject(idx).optString("url", mobileUrl)
-                webView.loadUrl(target)
+            .setTitle("Cari di Koleksi")
+            .setView(input)
+            .setPositiveButton("Cari") { _, _ ->
+                val q = input.text?.toString()?.trim().orEmpty()
+                if (q.isEmpty()) {
+                    Toast.makeText(this, "Masukkan kata kunci dulu", Toast.LENGTH_SHORT).show()
+                } else {
+                    runLibrarySearch(q)
+                }
             }
-            .setPositiveButton("+ Simpan Ini") { _, _ -> promptSaveCurrentBookmark() }
-            .setNeutralButton("Hapus Semua") { _, _ ->
-                saveJsonList("metube_bookmarks", JSONArray())
-                Toast.makeText(this, "Semua simpanan dihapus", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Tutup", null)
+            .setNegativeButton("Batal", null)
             .show()
+    }
+
+    private fun runLibrarySearch(query: String) {
+        dbExecutor.execute {
+            val dao = MeTubeDatabase.getInstance(this).dao()
+            val bmHits = dao.searchBookmarks(query)
+            val hHits = dao.searchHistory(query)
+            val labels = mutableListOf<String>()
+            val urls = mutableListOf<String>()
+
+            for (b in bmHits) {
+                labels.add("[${b.playlist}] ${b.title}")
+                urls.add(b.url)
+            }
+            for (h in hHits) {
+                labels.add("[Riwayat] ${h.title}")
+                urls.add(h.url)
+            }
+
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (labels.isEmpty()) {
+                    Toast.makeText(this, "Tidak ada hasil untuk \"$query\"", Toast.LENGTH_SHORT).show()
+                    return@post
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Hasil \"$query\" (${labels.size})")
+                    .setItems(labels.toTypedArray()) { _, idx -> webView.loadUrl(urls[idx]) }
+                    .setNegativeButton("Tutup", null)
+                    .show()
+            }
+        }
     }
 
     private fun showMainMenu() {
@@ -1791,15 +1950,16 @@ class MainActivity : AppCompatActivity() {
             Hak Cipta: © 2027 Ryuuan
 
             Fitur lengkap:
-            • Control Center Bottom Sheet & Quick-Action Bar
+            • Gesture Fullscreen (swipe kiri kecerahan, kanan volume)
+            • Notifikasi Media Controls (-10d / Play-Pause / +10d)
+            • Database SQLite Room (Playlist custom, Riwayat & Cari)
+            • Control Center Bottom Sheet (swipe turun)
             • Live Badge Ad-Blocker & Ikon Vector tajam
-            • Mode Fokus (Hide Shorts) & Kunci Layar (Touch Lock)
+            • Mode Fokus (Hide Shorts) & Touch Lock (termasuk fullscreen)
             • Audio Latar Belakang stabil (Foreground Service + WifiLock)
             • Jendela Pop-up (PiP) fleksibel & Sleep Timer otomatis
             • Kontrol kecepatan 0.5x–3x, Lompat -10s/+10s/+30s & Auto-Loop
-            • Riwayat & Bookmark lokal tanpa login
             • Hub anime resmi gratis & Mode Hemat Kuota
-            • Layar penuh landscape otomatis
             • Cek Update otomatis & manual dengan keterangan changelog
 
             Iklan terblokir sesi ini: ${blockedCount.get()}
