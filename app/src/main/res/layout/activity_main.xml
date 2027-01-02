@@ -10,11 +10,11 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <!-- Header bar tipis MeTube By Ryuuan -->
+        <!-- Header bar modern MeTube By Ryuuan -->
         <LinearLayout
             android:id="@+id/topBar"
             android:layout_width="match_parent"
-            android:layout_height="46dp"
+            android:layout_height="48dp"
             android:background="#0F0F16"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -22,33 +22,47 @@
             android:paddingEnd="6dp">
 
             <ImageView
-                android:layout_width="28dp"
-                android:layout_height="28dp"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
                 android:contentDescription="MeTube Logo"
                 android:src="@drawable/ic_metube_logo" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="7dp"
                 android:text="MeTube"
                 android:textColor="#FFFFFF"
-                android:textSize="17sp"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
-            <TextView
+            <LinearLayout
+                android:id="@+id/btnShield"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_badge_ryuuan"
+                android:layout_height="24dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_badge_shield"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
                 android:paddingStart="6dp"
-                android:paddingTop="2dp"
-                android:paddingEnd="6dp"
-                android:paddingBottom="2dp"
-                android:text="By Ryuuan"
-                android:textColor="#FF4D6A"
-                android:textSize="10sp"
-                android:textStyle="bold" />
+                android:paddingEnd="8dp">
+
+                <ImageView
+                    android:layout_width="13dp"
+                    android:layout_height="13dp"
+                    android:contentDescription="Ad-Block"
+                    android:src="@drawable/ic_shield" />
+
+                <TextView
+                    android:id="@+id/txtShieldCount"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:text="0"
+                    android:textColor="#34D399"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <View
                 android:layout_width="0dp"
@@ -61,8 +75,9 @@
                 android:layout_height="34dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Kembali"
-                android:src="@android:drawable/ic_media_previous"
-                android:tint="#CBD5E1" />
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_arrow_back" />
 
             <ImageButton
                 android:id="@+id/btnReload"
@@ -70,8 +85,9 @@
                 android:layout_height="34dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Muat Ulang"
-                android:src="@android:drawable/ic_popup_sync"
-                android:tint="#CBD5E1" />
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_refresh" />
 
             <TextView
                 android:id="@+id/btnPip"
@@ -81,8 +97,8 @@
                 android:layout_marginEnd="4dp"
                 android:background="@drawable/bg_badge_ryuuan"
                 android:gravity="center"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
                 android:text="PiP"
                 android:textColor="#FFFFFF"
                 android:textSize="11sp"
@@ -108,8 +124,9 @@
                 android:layout_height="34dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Menu"
-                android:src="@android:drawable/ic_menu_more"
-                android:tint="#FFFFFF" />
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_menu_dots" />
         </LinearLayout>
 
         <!-- Baris pintasan Hub Hiburan & Anime Resmi Gratis -->
@@ -214,7 +231,7 @@
                     android:gravity="center"
                     android:paddingStart="10dp"
                     android:paddingEnd="10dp"
-                    android:text="★ Simpanan"
+                    android:text="Simpanan"
                     android:textColor="#FF6B84"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -240,6 +257,141 @@
             android:layout_weight="1"
             android:background="#0A0A0F" />
 
+        <!-- Quick-Action Strip: semua fitur langsung terlihat & 1x tap! -->
+        <HorizontalScrollView
+            android:id="@+id/quickActionBar"
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:background="#0E0E17"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/qaSpeed"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_quick_btn"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:text="1.0x"
+                    android:textColor="#E2E8F0"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/qaLoop"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_quick_btn"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:text="Loop"
+                    android:textColor="#E2E8F0"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/qaSeekBack"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_quick_btn"
+                    android:gravity="center"
+                    android:paddingStart="9dp"
+                    android:paddingEnd="9dp"
+                    android:text="-10s"
+                    android:textColor="#CBD5E1"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/qaSeekFwd"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_quick_btn"
+                    android:gravity="center"
+                    android:paddingStart="9dp"
+                    android:paddingEnd="9dp"
+                    android:text="+10s"
+                    android:textColor="#CBD5E1"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/qaSeek30"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_quick_btn"
+                    android:gravity="center"
+                    android:paddingStart="9dp"
+                    android:paddingEnd="9dp"
+                    android:text="+30s"
+                    android:textColor="#CBD5E1"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/qaTimer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_quick_btn"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:text="Timer"
+                    android:textColor="#E2E8F0"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/qaFocus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_quick_btn"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:text="Fokus"
+                    android:textColor="#E2E8F0"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/qaLock"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_quick_btn"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:text="Kunci"
+                    android:textColor="#E2E8F0"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/qaSave"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:background="@drawable/bg_quick_btn"
+                    android:gravity="center"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:text="Simpan"
+                    android:textColor="#E2E8F0"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
         <!-- Garis pembatas tipis -->
         <View
             android:id="@+id/bottomDivider"
@@ -247,62 +399,166 @@
             android:layout_height="1dp"
             android:background="#1E1E2E" />
 
-        <!-- Bottom Navigation Bar bergaya native satu tangan -->
+        <!-- Bottom Navigation Bar dengan Vector Icon tajam -->
         <LinearLayout
             android:id="@+id/bottomNav"
             android:layout_width="match_parent"
-            android:layout_height="52dp"
+            android:layout_height="56dp"
             android:background="#0F0F16"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:weightSum="4">
 
-            <TextView
-                android:id="@+id/navHome"
+            <LinearLayout
+                android:id="@+id/navHomeWrap"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
                 android:background="?attr/selectableItemBackground"
                 android:gravity="center"
-                android:text="⌂\nBeranda"
-                android:textColor="#FF4D6A"
-                android:textSize="11sp"
-                android:textStyle="bold" />
+                android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/navAnime"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center"
-                android:text="▶\nAnime"
-                android:textColor="#94A3B8"
-                android:textSize="11sp" />
+                <ImageView
+                    android:id="@+id/navHomeIcon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:contentDescription="Beranda"
+                    android:src="@drawable/ic_home"
+                    android:tint="#FF4D6A" />
 
-            <TextView
-                android:id="@+id/navLibrary"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center"
-                android:text="★\nKoleksi"
-                android:textColor="#94A3B8"
-                android:textSize="11sp" />
+                <TextView
+                    android:id="@+id/navHome"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Beranda"
+                    android:textColor="#FF4D6A"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
-            <TextView
-                android:id="@+id/navSettings"
+            <LinearLayout
+                android:id="@+id/navAnimeWrap"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
                 android:background="?attr/selectableItemBackground"
                 android:gravity="center"
-                android:text="⚙\nMenu"
-                android:textColor="#94A3B8"
-                android:textSize="11sp" />
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/navAnimeIcon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:contentDescription="Anime"
+                    android:src="@drawable/ic_play_circle"
+                    android:tint="#94A3B8" />
+
+                <TextView
+                    android:id="@+id/navAnime"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Anime"
+                    android:textColor="#94A3B8"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/navLibraryWrap"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/navLibraryIcon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:contentDescription="Koleksi"
+                    android:src="@drawable/ic_bookmark"
+                    android:tint="#94A3B8" />
+
+                <TextView
+                    android:id="@+id/navLibrary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Koleksi"
+                    android:textColor="#94A3B8"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/navSettingsWrap"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/navSettingsIcon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:contentDescription="Kontrol"
+                    android:src="@drawable/ic_tune"
+                    android:tint="#94A3B8" />
+
+                <TextView
+                    android:id="@+id/navSettings"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Kontrol"
+                    android:textColor="#94A3B8"
+                    android:textSize="10sp" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
+
+    <!-- Overlay Kunci Layar (Touch Lock) -->
+    <FrameLayout
+        android:id="@+id/touchLockOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#33000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/btnUnlockPill"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="72dp"
+            android:background="@drawable/bg_lock_pill"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingEnd="18dp">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:contentDescription="Unlock"
+                android:src="@drawable/ic_lock"
+                android:tint="#FF6B84" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="Layar Terkunci • Ketuk untuk Buka"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </FrameLayout>
 
     <!-- Splash Screen Overlay MeTube By Ryuuan -->
     <LinearLayout
@@ -348,7 +604,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="28dp"
-            android:text="© 2027 Ryuuan"
+            android:text="v2.5.0 • © 2027 Ryuuan"
             android:textColor="#64748B"
             android:textSize="11sp" />
     </LinearLayout>
