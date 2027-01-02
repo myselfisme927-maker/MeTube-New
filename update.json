@@ -1,0 +1,7 @@
+{
+  "versionCode": 240,
+  "versionName": "2.4.0",
+  "downloadUrl": "https://github.com/myselfisme927-maker/MeTube-New/releases/latest",
+  "changelog": "• Perbaikan bug crash di AppUpdater (HTTP code & Activity lifecycle)\n• Perbaikan header fetch di Ad-Blocker ala Brave (anti response gagal)\n• Jendela Pop-up (PiP) fleksibel & anti berhenti saat multi-window\n• Cleanup memory WebView & thread-safe counter iklan\n• Minimum Android 5.0 (API 21)",
+  "forceUpdate": false
+}
