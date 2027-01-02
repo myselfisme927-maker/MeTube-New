@@ -28,12 +28,14 @@ object YouTubeAdBlock {
 
     private val blockedYoutubePaths = arrayOf(
         "/pagead/",
-        "/api/stats/ads"
+        "/api/stats/ads",
+        "/pcs/activeview",
+        "/youtubei/v1/player/ad_break"
     )
 
+    // Layer 1: Network Request Blocker (ZERO gangguan ke stream googlevideo.com)
     fun isBlocked(uri: Uri?): Boolean {
         val host = uri?.host?.lowercase() ?: return false
-        // Jangan pernah blokir domain stream video (googlevideo.com) agar tidak macet / putus
         if (host.contains("googlevideo.com")) return false
         if (host.contains("doubleclick") || host.contains("googlesyndication") || host.contains("googleadservices")) {
             return true
@@ -54,17 +56,107 @@ object YouTubeAdBlock {
     fun emptyResponse(): WebResourceResponse =
         WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(emptyBytes))
 
+    // Layer 2 (Ala Brave Shields): JSON-Prune Scriptlet
+    // Membuang data iklan (adPlacements, playerAds, adSlots) sebelum diproses player!
+    fun injectEarlyShield(view: WebView?) {
+        if (view == null) return
+        val script = """
+            (function() {
+                if (window.__metubeBraveShield) return;
+                window.__metubeBraveShield = true;
+
+                const AD_KEYS = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams', 'adBreakParams'];
+
+                function pruneAds(obj) {
+                    if (!obj || typeof obj !== 'object') return obj;
+                    try {
+                        for (let i = 0; i < AD_KEYS.length; i++) {
+                            const k = AD_KEYS[i];
+                            if (k in obj) delete obj[k];
+                        }
+                        if (obj.playerResponse && typeof obj.playerResponse === 'object') {
+                            pruneAds(obj.playerResponse);
+                        }
+                        if (obj.responseContext && obj.responseContext.adSignalsInfo) {
+                            delete obj.responseContext.adSignalsInfo;
+                        }
+                    } catch (e) {}
+                    return obj;
+                }
+
+                // 2a. Intercept ytInitialPlayerResponse sedini mungkin
+                try {
+                    let _ytpr = window.ytInitialPlayerResponse;
+                    if (_ytpr) pruneAds(_ytpr);
+                    Object.defineProperty(window, 'ytInitialPlayerResponse', {
+                        configurable: true,
+                        enumerable: true,
+                        get() { return _ytpr; },
+                        set(v) { _ytpr = pruneAds(v); }
+                    });
+                } catch (e) {}
+
+                // 2b. Wrap JSON.parse (cepat: hanya jalan kalau teks mengandung kata kunci iklan)
+                try {
+                    const _origParse = JSON.parse;
+                    JSON.parse = function(text, reviver) {
+                        const res = _origParse.call(this, text, reviver);
+                        if (typeof text === 'string' && (
+                            text.indexOf('adPlacements') !== -1 ||
+                            text.indexOf('playerAds') !== -1 ||
+                            text.indexOf('adSlots') !== -1
+                        )) {
+                            return pruneAds(res);
+                        }
+                        return res;
+                    };
+                } catch (e) {}
+
+                // 2c. Wrap window.fetch khusus API player (/youtubei/v1/player)
+                try {
+                    if (typeof window.fetch === 'function') {
+                        const _origFetch = window.fetch;
+                        window.fetch = async function(input, init) {
+                            const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                            if (url.indexOf('/youtubei/v1/player/ad_break') !== -1) {
+                                return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+                            }
+                            const resp = await _origFetch.apply(this, arguments);
+                            if (url.indexOf('/youtubei/v1/player') !== -1 && resp && resp.ok) {
+                                try {
+                                    const clone = resp.clone();
+                                    const data = await clone.json();
+                                    pruneAds(data);
+                                    return new Response(JSON.stringify(data), {
+                                        status: resp.status,
+                                        statusText: resp.statusText,
+                                        headers: resp.headers
+                                    });
+                                } catch (e) {
+                                    return resp;
+                                }
+                            }
+                            return resp;
+                        };
+                    }
+                } catch (e) {}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(script, null)
+    }
+
+    // Layer 3 & 4: Cosmetic CSS + Kualitas 1x per video + Fallback Auto-Skip
     fun injectAdBlockerAndQuality(view: WebView?, autoMaxQuality: Boolean) {
         if (view == null) return
+        injectEarlyShield(view)
+
         val qualityFlag = if (autoMaxQuality) "true" else "false"
         val js = """
             (function() {
-                // Perbarui flag kualitas tanpa membuat interval baru
                 window.__metubeAutoMax = $qualityFlag;
                 if (window.__metubeSmoothAdBlock) return;
                 window.__metubeSmoothAdBlock = true;
 
-                // 1. CSS anti-iklan ringan (sekali saja)
                 const cssId = 'metube-adblock-css';
                 if (!document.getElementById(cssId)) {
                     const style = document.createElement('style');
@@ -78,12 +170,16 @@ object YouTubeAdBlock {
                         ytm-statement-banner-renderer,
                         ytm-banner-promo-renderer,
                         ytm-brand-video-shelf-renderer,
+                        ytm-companion-slot-renderer,
                         ytd-ad-slot-renderer,
                         ytd-in-feed-ad-layout-renderer,
                         ytd-promoted-sparkles-web-renderer,
                         ytd-banner-promo-renderer,
                         ytd-player-legacy-desktop-watch-ads-renderer,
                         ytd-display-ad-renderer,
+                        ytd-action-companion-ad-renderer,
+                        ytd-companion-slot-renderer,
+                        ytd-enforcement-message-view-model,
                         #masthead-ad,
                         #player-ads,
                         .ytp-ad-overlay-container,
@@ -105,7 +201,6 @@ object YouTubeAdBlock {
                     (document.head || document.documentElement).appendChild(style);
                 }
 
-                // 2. Skip iklan sangat ringan — ZERO gangguan pada decoder video & audio utama
                 const skipBtnSel = '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-overlay-close-button, button[aria-label*="Skip"], button[aria-label*="Lewati"]';
                 let adBoostActive = false;
                 let wasMutedBeforeAd = false;
@@ -143,7 +238,6 @@ object YouTubeAdBlock {
                     }
                 };
 
-                // 3. Set kualitas tertinggi HANYA SEKALI per video baru (bukan setiap 3 detik!)
                 let lastQualityUrl = '';
                 const applyQualityOncePerVideo = () => {
                     if (!window.__metubeAutoMax || window.__metubeDataSaver) return;
@@ -155,7 +249,6 @@ object YouTubeAdBlock {
                             const levels = mp.getAvailableQualityLevels();
                             if (levels && levels.length > 0) {
                                 lastQualityUrl = url;
-                                // Pilih 1080p jika ada, bukan memaksa 4K/8K yang bikin macet & audio telat
                                 const preferred = levels.includes('hd1080') ? 'hd1080'
                                     : levels.includes('hd720') ? 'hd720'
                                     : levels[0];
@@ -175,7 +268,7 @@ object YouTubeAdBlock {
                     }
                 };
 
-                setInterval(checkAndSkipAd, 350);
+                setInterval(checkAndSkipAd, 300);
                 setInterval(applyQualityOncePerVideo, 2000);
                 setInterval(dismissPromos, 3500);
 
