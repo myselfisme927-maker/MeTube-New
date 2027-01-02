@@ -2,7 +2,11 @@ package id.ryuuan.metube
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.graphics.drawable.Icon
+import androidx.lifecycle.Lifecycle
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -78,6 +82,11 @@ class MainActivity : AppCompatActivity() {
     private var dataSaverMode = false
     private var backgroundAudioEnabled = true
     private var autoPipOnHome = false
+    private var isInPipMode = false
+    private var pipIsPlaying = true
+    private var pipUserPaused = false
+    private var pipAspectNum = 16
+    private var pipAspectDen = 9
     private var focusModeEnabled = false
     private var showQuickBar = false
     private var touchLocked = false
@@ -95,6 +104,35 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val dbExecutor = Executors.newSingleThreadExecutor()
     private val bgResumeRunnables = mutableListOf<Runnable>()
+
+    private val ACTION_PIP_CONTROL = "id.ryuuan.metube.ACTION_PIP_CONTROL"
+    private val EXTRA_PIP_CMD = "pip_cmd"
+    private val PIP_CMD_PLAY_PAUSE = "play_pause"
+    private val PIP_CMD_SEEK_BACK = "seek_back"
+    private val PIP_CMD_SEEK_FWD = "seek_fwd"
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.getStringExtra(EXTRA_PIP_CMD)) {
+                PIP_CMD_PLAY_PAUSE -> {
+                    val targetPlay = !pipIsPlaying
+                    pipIsPlaying = targetPlay
+                    pipUserPaused = !targetPlay
+                    webView.onResume()
+                    webView.resumeTimers()
+                    val js = if (targetPlay) {
+                        "(function(){window.__metubeUserPaused=false;window.__metubeWasPlaying=true;const v=document.querySelector('video');if(v&&v.paused)v.play().catch(function(){});})();"
+                    } else {
+                        "(function(){window.__metubeUserPaused=true;window.__metubeWasPlaying=false;const v=document.querySelector('video');if(v&&!v.paused)v.pause();})();"
+                    }
+                    webView.evaluateJavascript(js, null)
+                    updatePipParams()
+                }
+                PIP_CMD_SEEK_BACK -> seekVideoBy(-10)
+                PIP_CMD_SEEK_FWD -> seekVideoBy(10)
+            }
+        }
+    }
 
     private val mediaCommandReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -149,7 +187,9 @@ class MainActivity : AppCompatActivity() {
     // Subclass WebView agar audio tetap jalan saat keluar aplikasi / layar mati
     inner class BackgroundWebView(context: Context) : WebView(context) {
         override fun onWindowVisibilityChanged(visibility: Int) {
-            if (backgroundAudioEnabled && visibility != View.VISIBLE) {
+            val keepVisible = backgroundAudioEnabled || isInPipMode ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode)
+            if (keepVisible && visibility != View.VISIBLE) {
                 super.onWindowVisibilityChanged(View.VISIBLE)
             } else {
                 super.onWindowVisibilityChanged(visibility)
@@ -157,7 +197,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun dispatchWindowVisibilityChanged(visibility: Int) {
-            if (backgroundAudioEnabled && visibility != View.VISIBLE) {
+            val keepVisible = backgroundAudioEnabled || isInPipMode ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode)
+            if (keepVisible && visibility != View.VISIBLE) {
                 super.dispatchWindowVisibilityChanged(View.VISIBLE)
             } else {
                 super.dispatchWindowVisibilityChanged(visibility)
@@ -424,6 +466,12 @@ class MainActivity : AppCompatActivity() {
             IntentFilter(BackgroundAudioService.ACTION_MEDIA_COMMAND),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+        ContextCompat.registerReceiver(
+            this,
+            pipActionReceiver,
+            IntentFilter(ACTION_PIP_CONTROL),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
 
         val startUrl = intent?.dataString ?: mobileUrl
         webView.loadUrl(startUrl)
@@ -567,17 +615,17 @@ class MainActivity : AppCompatActivity() {
         if (prefs.getBoolean("seen_welcome_250", false)) return
         prefs.edit().putBoolean("seen_welcome_250", true).apply()
         val msg = """
-            Selamat datang di MeTube By Ryuuan v3.0.0!
+            Selamat datang di MeTube By Ryuuan v2.5.0!
 
             Fitur utama yang langsung bisa kamu pakai:
-            • Gesture Fullscreen: Swipe kiri (kecerahan) & kanan (volume)
-            • Notifikasi Media: Tombol -10d, Play/Pause, +10d
-            • Koleksi SQLite (Room): Playlist custom & pencarian instan
-            • Control Center: Bottom Sheet halus (swipe turun)
-            • Live Ad-Blocker, PiP fleksibel & Touch Lock
+            • Perisai Hijau (atas): Jumlah iklan terblokir otomatis
+            • Bar Cepat (bawah video): Speed, Loop, -10s/+10s/+30s, Timer, Fokus & Kunci Layar
+            • Tombol PiP: Jendela mengambang fleksibel
+            • Audio Latar: Tetap jalan meski keluar aplikasi
+            • Tab Kontrol: Buka Control Center modern
         """.trimIndent()
         AlertDialog.Builder(this)
-            .setTitle("MeTube By Ryuuan v3.0.0")
+            .setTitle("MeTube By Ryuuan v2.5.0")
             .setMessage(msg)
             .setPositiveButton("Mantap, Mulai!") { _, _ -> }
             .setNeutralButton("Buka Kontrol") { _, _ -> showMainMenu() }
@@ -597,7 +645,12 @@ class MainActivity : AppCompatActivity() {
         cancelPendingBgResumes()
         BackgroundAudioService.stop(this)
         releaseWakeLock()
-        webView.evaluateJavascript("window.__metubeLeavingTs = 0;", null)
+        val inPipNow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        isInPipMode = inPipNow
+        webView.evaluateJavascript(
+            "window.__metubeLeavingTs = 0; window.__metubeInPip = ${if (inPipNow) "true" else "false"};",
+            null
+        )
         webView.onResume()
         webView.resumeTimers()
     }
@@ -605,7 +658,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         CookieManager.getInstance().flush()
-        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        val inPip = isInPipMode || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode)
         if (inPip || backgroundAudioEnabled) {
             keepPlaybackAliveInBackground(inPip)
         } else {
@@ -615,7 +668,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        val inPip = isInPipMode || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode)
         if (inPip || backgroundAudioEnabled) {
             keepPlaybackAliveInBackground(inPip)
         }
@@ -624,6 +677,9 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         try {
             unregisterReceiver(mediaCommandReceiver)
+        } catch (_: Exception) {}
+        try {
+            unregisterReceiver(pipActionReceiver)
         } catch (_: Exception) {}
         cancelPendingBgResumes()
         sleepTimer?.cancel()
@@ -639,11 +695,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun keepPlaybackAliveInBackground(inPip: Boolean) {
-        if (backgroundAudioEnabled) acquireWakeLock()
+        if (backgroundAudioEnabled || inPip) acquireWakeLock()
         webView.onResume()
         webView.resumeTimers()
         webView.evaluateJavascript(
-            "(function(){window.__metubeLeavingTs=Date.now();window.__metubeBgEnabled=${if (backgroundAudioEnabled) "true" else "false"};var v=document.querySelector('video');if(v&&!v.paused&&!v.ended){window.__metubeWasPlaying=true;return 'PLAYING';}return window.__metubeWasPlaying?'WAS_PLAYING':'PAUSED';})();"
+            "(function(){window.__metubeLeavingTs=Date.now();window.__metubeBgEnabled=${if (backgroundAudioEnabled) "true" else "false"};window.__metubeInPip=${if (inPip) "true" else "false"};var v=document.querySelector('video');if(v&&!v.paused&&!v.ended){window.__metubeWasPlaying=true;return 'PLAYING';}return window.__metubeWasPlaying?'WAS_PLAYING':'PAUSED';})();"
         ) { state ->
             val clean = state?.replace("\"", "")?.trim() ?: ""
             val shouldRunService = backgroundAudioEnabled && !inPip && (clean == "PLAYING" || clean == "WAS_PLAYING")
@@ -651,13 +707,15 @@ class MainActivity : AppCompatActivity() {
                 BackgroundAudioService.start(this, webView.title)
             }
         }
-        scheduleBgResume(250L)
-        scheduleBgResume(900L)
+        scheduleBgResume(180L)
+        scheduleBgResume(550L)
+        scheduleBgResume(1100L)
     }
 
     private fun scheduleBgResume(delayMs: Long) {
         val r = Runnable {
-            if (!isDestroyed && !isFinishing && (backgroundAudioEnabled || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode))) {
+            val inPipNow = isInPipMode || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode)
+            if (!isDestroyed && !isFinishing && (backgroundAudioEnabled || inPipNow) && !pipUserPaused) {
                 webView.onResume()
                 webView.resumeTimers()
                 resumeVideoIfWasPlaying()
@@ -705,19 +763,45 @@ class MainActivity : AppCompatActivity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
+            pipUserPaused = false
             setChromeVisible(false)
-            setPipVideoCss(true)
+            fsLockBtn?.visibility = View.GONE
+            fsLockOverlay?.visibility = View.GONE
+            fsGestureHud?.visibility = View.GONE
+            if (customView == null) {
+                setPipVideoCss(true)
+            } else {
+                webView.evaluateJavascript("window.__metubeInPip=true;window.__metubeLeavingTs=Date.now();window.__metubeUserPaused=false;", null)
+            }
             webView.onResume()
             webView.resumeTimers()
-            Handler(Looper.getMainLooper()).postDelayed({
-                resumeVideoIfPaused()
-            }, 220L)
+            acquireWakeLock()
+            updatePipParams()
+            // Pastikan video tetap lanjut setelah animasi masuk PiP selesai
+            mainHandler.postDelayed({ if (isInPipMode && !pipUserPaused) resumeVideoIfPaused() }, 150L)
+            mainHandler.postDelayed({ if (isInPipMode && !pipUserPaused) resumeVideoIfPaused() }, 450L)
+            mainHandler.postDelayed({ if (isInPipMode && !pipUserPaused) resumeVideoIfPaused() }, 950L)
         } else {
+            webView.evaluateJavascript("window.__metubeInPip=false;window.__metubeUserPaused=false;", null)
             setPipVideoCss(false)
-            if (customView == null) {
+            if (customView != null) {
+                fsLockBtn?.visibility = View.VISIBLE
+            } else {
                 setChromeVisible(true)
             }
+            // Jika user menutup PiP dengan tombol X (bukan expand) & bg audio mati, hentikan video
+            mainHandler.postDelayed({
+                val resumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                if (!resumed && !backgroundAudioEnabled && !isInPipMode) {
+                    webView.evaluateJavascript(
+                        "(function(){window.__metubeWasPlaying=false;const v=document.querySelector('video');if(v&&!v.paused)v.pause();})();",
+                        null
+                    )
+                    releaseWakeLock()
+                }
+            }, 300L)
         }
     }
 
@@ -725,6 +809,9 @@ class MainActivity : AppCompatActivity() {
         val js = if (enable) {
             """
             (function() {
+                window.__metubeInPip = true;
+                window.__metubeLeavingTs = Date.now();
+                window.__metubeUserPaused = false;
                 let st = document.getElementById('metube-pip-css');
                 if (!st) {
                     st = document.createElement('style');
@@ -765,15 +852,18 @@ class MainActivity : AppCompatActivity() {
                         ytm-item-section-renderer,
                         .ytp-chrome-top,
                         .ytp-chrome-bottom,
-                        .player-controls-content {
+                        .player-controls-content,
+                        .ytp-pause-overlay {
                             display: none !important;
                             opacity: 0 !important;
+                            pointer-events: none !important;
                         }
                     `;
                     (document.head || document.documentElement).appendChild(st);
                 }
                 const v = document.querySelector('video');
-                if (v && v.paused) {
+                if (v && v.paused && !v.ended && !window.__metubeUserPaused) {
+                    window.__metubeWasPlaying = true;
                     v.play().catch(function(){});
                 }
             })();
@@ -781,6 +871,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             """
             (function() {
+                window.__metubeInPip = false;
                 const st = document.getElementById('metube-pip-css');
                 if (st) st.remove();
                 window.dispatchEvent(new Event('resize'));
@@ -792,16 +883,60 @@ class MainActivity : AppCompatActivity() {
 
     private fun resumeVideoIfPaused() {
         webView.evaluateJavascript(
-            "(function(){const v=document.querySelector('video');if(v&&v.paused&&!v.ended){v.play().catch(function(){});}})();",
+            "(function(){const v=document.querySelector('video');if(v&&v.paused&&!v.ended&&!window.__metubeUserPaused){v.play().catch(function(){});}})();",
             null
         )
     }
 
     private fun resumeVideoIfWasPlaying() {
         webView.evaluateJavascript(
-            "(function(){const v=document.querySelector('video');if(v&&v.paused&&!v.ended&&window.__metubeWasPlaying){v.play().catch(function(){});}})();",
+            "(function(){const v=document.querySelector('video');if(v&&v.paused&&!v.ended&&window.__metubeWasPlaying&&!window.__metubeUserPaused){v.play().catch(function(){});}})();",
             null
         )
+    }
+
+    private fun buildPipActions(): List<RemoteAction> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return emptyList()
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        fun makeAction(reqCode: Int, cmd: String, iconRes: Int, title: String): RemoteAction {
+            val intent = Intent(ACTION_PIP_CONTROL).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_PIP_CMD, cmd)
+            }
+            val pi = PendingIntent.getBroadcast(this, reqCode, intent, flags)
+            return RemoteAction(Icon.createWithResource(this, iconRes), title, title, pi)
+        }
+        val playPauseIcon = if (pipIsPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val playPauseTitle = if (pipIsPlaying) "Jeda" else "Putar"
+        return listOf(
+            makeAction(201, PIP_CMD_SEEK_BACK, android.R.drawable.ic_media_rew, "Mundur 10d"),
+            makeAction(202, PIP_CMD_PLAY_PAUSE, playPauseIcon, playPauseTitle),
+            makeAction(203, PIP_CMD_SEEK_FWD, android.R.drawable.ic_media_ff, "Maju 10d")
+        )
+    }
+
+    private fun buildPipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(pipAspectNum, pipAspectDen))
+            .setActions(buildPipActions())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setSeamlessResizeEnabled(true)
+            builder.setAutoEnterEnabled(autoPipOnHome)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val params = buildPipParams() ?: return
+            setPictureInPictureParams(params)
+        } catch (_: Exception) {}
     }
 
     private fun enterPipMode() {
@@ -810,35 +945,46 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Ambil rasio asli video (misal 16:9 untuk biasa, 9:16 untuk Shorts)
-        val ratioJs = "(function(){const v=document.querySelector('video');if(!v)return '16:9';const w=v.videoWidth||16;const h=v.videoHeight||9;return w+':'+h;})();"
-        webView.evaluateJavascript(ratioJs) { raw ->
-            val clean = raw?.replace("\"", "")?.trim() ?: "16:9"
+        // Cek keberadaan video, status play, dan rasio asli (16:9 / 9:16 Shorts)
+        val probeJs = "(function(){const v=document.querySelector('video');if(!v)return 'NO_VIDEO';const w=v.videoWidth||16;const h=v.videoHeight||9;const p=(!v.paused&&!v.ended)?'1':'0';window.__metubeInPip=true;window.__metubeLeavingTs=Date.now();window.__metubeUserPaused=false;if(p==='1'){window.__metubeWasPlaying=true;}return w+':'+h+':'+p;})();"
+        webView.evaluateJavascript(probeJs) { raw ->
+            val clean = raw?.replace("\"", "")?.trim() ?: "NO_VIDEO"
+            if (clean == "NO_VIDEO") {
+                Toast.makeText(this, "Putar video dulu sebelum buka Pop-up", Toast.LENGTH_SHORT).show()
+                return@evaluateJavascript
+            }
             val parts = clean.split(":")
             var vw = parts.getOrNull(0)?.toFloatOrNull() ?: 16f
             var vh = parts.getOrNull(1)?.toFloatOrNull() ?: 9f
             if (vw <= 0f || vh <= 0f) { vw = 16f; vh = 9f }
+            pipIsPlaying = parts.getOrNull(2) != "0"
+            pipUserPaused = false
 
             // Android PiP mengizinkan rasio antara 0.42 (vertikal) s/d 2.39 (lebar)
             val r = (vw / vh).coerceIn(0.45f, 2.35f)
-            val num = (r * 1000).toInt().coerceAtLeast(450)
-            val den = 1000
+            pipAspectNum = (r * 1000).toInt().coerceAtLeast(450)
+            pipAspectDen = 1000
 
             try {
-                setPipVideoCss(true)
-                val builder = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(num, den))
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    builder.setSeamlessResizeEnabled(true)
+                isInPipMode = true
+                if (customView == null) {
+                    setPipVideoCss(true)
                 }
-                val entered = enterPictureInPictureMode(builder.build())
+                val params = buildPipParams() ?: return@evaluateJavascript
+                val entered = enterPictureInPictureMode(params)
                 if (!entered) {
+                    isInPipMode = false
+                    webView.evaluateJavascript("window.__metubeInPip=false;", null)
                     setPipVideoCss(false)
                     Toast.makeText(this, "Gagal membuka jendela mengambang", Toast.LENGTH_SHORT).show()
                 } else {
-                    Handler(Looper.getMainLooper()).postDelayed({ resumeVideoIfPaused() }, 250L)
+                    webView.onResume()
+                    webView.resumeTimers()
+                    mainHandler.postDelayed({ if (isInPipMode && !pipUserPaused) resumeVideoIfPaused() }, 200L)
                 }
             } catch (_: Exception) {
+                isInPipMode = false
+                webView.evaluateJavascript("window.__metubeInPip=false;", null)
                 setPipVideoCss(false)
                 Toast.makeText(this, "Pop-up PiP tidak tersedia di perangkat ini", Toast.LENGTH_SHORT).show()
             }
@@ -896,14 +1042,20 @@ class MainActivity : AppCompatActivity() {
         val js = """
             (function() {
                 window.__metubeBgEnabled = $bgFlag;
+                if (typeof window.__metubeInPip === 'undefined') window.__metubeInPip = false;
+                if (typeof window.__metubeUserPaused === 'undefined') window.__metubeUserPaused = false;
                 if (window.__metubeBgGuard) return;
                 window.__metubeBgGuard = true;
                 window.__metubeWasPlaying = false;
                 window.__metubeLeavingTs = 0;
 
+                const isKeepAlive = function() {
+                    return !!(window.__metubeBgEnabled || window.__metubeInPip);
+                };
+
                 try {
                     const blockWhenBg = function(e) {
-                        if (window.__metubeBgEnabled) {
+                        if (isKeepAlive()) {
                             e.stopImmediatePropagation();
                         }
                     };
@@ -912,19 +1064,19 @@ class MainActivity : AppCompatActivity() {
                     const origWkHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitHidden');
                     const origWkVis = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitVisibilityState');
                     Object.defineProperty(document, 'hidden', {
-                        get: function() { return window.__metubeBgEnabled ? false : (origHidden && origHidden.get ? origHidden.get.call(document) : false); },
+                        get: function() { return isKeepAlive() ? false : (origHidden && origHidden.get ? origHidden.get.call(document) : false); },
                         configurable: true
                     });
                     Object.defineProperty(document, 'webkitHidden', {
-                        get: function() { return window.__metubeBgEnabled ? false : (origWkHidden && origWkHidden.get ? origWkHidden.get.call(document) : false); },
+                        get: function() { return isKeepAlive() ? false : (origWkHidden && origWkHidden.get ? origWkHidden.get.call(document) : false); },
                         configurable: true
                     });
                     Object.defineProperty(document, 'visibilityState', {
-                        get: function() { return window.__metubeBgEnabled ? 'visible' : (origVis && origVis.get ? origVis.get.call(document) : 'visible'); },
+                        get: function() { return isKeepAlive() ? 'visible' : (origVis && origVis.get ? origVis.get.call(document) : 'visible'); },
                         configurable: true
                     });
                     Object.defineProperty(document, 'webkitVisibilityState', {
-                        get: function() { return window.__metubeBgEnabled ? 'visible' : (origWkVis && origWkVis.get ? origWkVis.get.call(document) : 'visible'); },
+                        get: function() { return isKeepAlive() ? 'visible' : (origWkVis && origWkVis.get ? origWkVis.get.call(document) : 'visible'); },
                         configurable: true
                     });
                     document.addEventListener('visibilitychange', blockWhenBg, true);
@@ -951,8 +1103,8 @@ class MainActivity : AppCompatActivity() {
                     document.addEventListener('pause', function(e) {
                         const v = e.target;
                         if (!v || v.tagName !== 'VIDEO') return;
-                        const justLeft = window.__metubeLeavingTs > 0 && (Date.now() - window.__metubeLeavingTs) < 2500;
-                        if (window.__metubeBgEnabled && justLeft && !v.ended) {
+                        const justLeft = window.__metubeLeavingTs > 0 && (Date.now() - window.__metubeLeavingTs) < 3500;
+                        if (isKeepAlive() && !window.__metubeUserPaused && (justLeft || window.__metubeInPip) && !v.ended) {
                             setTimeout(function() {
                                 if (v.paused && !v.ended) {
                                     v.play().catch(function(){});
@@ -1849,6 +2001,7 @@ class MainActivity : AppCompatActivity() {
         }
         cardAutoPip.setOnClickListener {
             autoPipOnHome = !autoPipOnHome
+            updatePipParams()
             refreshCards()
             Toast.makeText(this, "Auto Pop-up saat Home: ${if (autoPipOnHome) "AKTIF" else "Mati"}", Toast.LENGTH_SHORT).show()
         }
@@ -1874,7 +2027,7 @@ class MainActivity : AppCompatActivity() {
 
         view.findViewById<TextView>(R.id.sheetBtnPip).setOnClickListener {
             dialog.dismiss()
-            enterPipMode()
+            mainHandler.postDelayed({ enterPipMode() }, 160L)
         }
         btnSpeed.setOnClickListener {
             dialog.dismiss()
@@ -1950,16 +2103,15 @@ class MainActivity : AppCompatActivity() {
             Hak Cipta: © 2027 Ryuuan
 
             Fitur lengkap:
-            • Gesture Fullscreen (swipe kiri kecerahan, kanan volume)
-            • Notifikasi Media Controls (-10d / Play-Pause / +10d)
-            • Database SQLite Room (Playlist custom, Riwayat & Cari)
-            • Control Center Bottom Sheet (swipe turun)
+            • Control Center Bottom Sheet & Quick-Action Bar
             • Live Badge Ad-Blocker & Ikon Vector tajam
-            • Mode Fokus (Hide Shorts) & Touch Lock (termasuk fullscreen)
+            • Mode Fokus (Hide Shorts) & Kunci Layar (Touch Lock)
             • Audio Latar Belakang stabil (Foreground Service + WifiLock)
             • Jendela Pop-up (PiP) fleksibel & Sleep Timer otomatis
             • Kontrol kecepatan 0.5x–3x, Lompat -10s/+10s/+30s & Auto-Loop
+            • Riwayat & Bookmark lokal tanpa login
             • Hub anime resmi gratis & Mode Hemat Kuota
+            • Layar penuh landscape otomatis
             • Cek Update otomatis & manual dengan keterangan changelog
 
             Iklan terblokir sesi ini: ${blockedCount.get()}
