@@ -17,7 +17,9 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.AudioManager
+import android.net.Uri
 import android.net.wifi.WifiManager
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import android.os.CountDownTimer
@@ -374,7 +376,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<ImageButton>(R.id.btnReload).setOnClickListener { webView.reload() }
-        btnPip.setOnClickListener { enterPipMode() }
+        btnPip.setOnClickListener { openFloatingOrPip() }
         btnQualityMode.setOnClickListener { showQualityDialog() }
         findViewById<ImageButton>(R.id.btnMenu).setOnClickListener { showMainMenu() }
 
@@ -636,6 +638,7 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         val url = intent.dataString
         if (!url.isNullOrBlank()) {
+            FloatingPlayerService.stop(this)
             webView.loadUrl(url)
         }
     }
@@ -937,6 +940,48 @@ class MainActivity : AppCompatActivity() {
             val params = buildPipParams() ?: return
             setPictureInPictureParams(params)
         } catch (_: Exception) {}
+    }
+
+    private fun openFloatingOrPip() {
+        val currentUrl = webView.url ?: ""
+        val probeJs = "(function(){const v=document.querySelector('video');if(!v)return 'NO_VIDEO';return Math.floor(v.currentTime||0).toString();})();"
+        webView.evaluateJavascript(probeJs) { raw ->
+            val clean = raw?.replace("\"", "")?.trim() ?: "NO_VIDEO"
+            if (clean == "NO_VIDEO" && !currentUrl.contains("/watch") && !currentUrl.contains("/shorts/")) {
+                Toast.makeText(this, "Putar video dulu sebelum buka Pop-up", Toast.LENGTH_SHORT).show()
+                return@evaluateJavascript
+            }
+            val startSec = clean.toIntOrNull() ?: 0
+            val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+            if (canOverlay) {
+                if (customView != null) {
+                    exitVideoFullscreen()
+                }
+                webView.evaluateJavascript(
+                    "(function(){window.__metubeWasPlaying=false;const v=document.querySelector('video');if(v&&!v.paused)v.pause();})();",
+                    null
+                )
+                FloatingPlayerService.start(this, currentUrl, startSec, webView.title)
+                Toast.makeText(this, "Pop-up aktif — kamu bebas scroll aplikasi lain!", Toast.LENGTH_SHORT).show()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Mode Pop-up (GoTube Style)")
+                    .setMessage("Izinkan MeTube tampil di atas aplikasi lain agar pop-up bisa digeser, diubah ukurannya, dan tetap jalan sambil browsing.")
+                    .setPositiveButton("Izinkan Overlay") { _, _ ->
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivity(intent)
+                        } catch (_: Exception) {
+                            enterPipMode()
+                        }
+                    }
+                    .setNegativeButton("Pakai PiP Bawaan") { _, _ -> enterPipMode() }
+                    .show()
+            }
+        }
     }
 
     private fun enterPipMode() {
@@ -2027,7 +2072,7 @@ class MainActivity : AppCompatActivity() {
 
         view.findViewById<TextView>(R.id.sheetBtnPip).setOnClickListener {
             dialog.dismiss()
-            mainHandler.postDelayed({ enterPipMode() }, 160L)
+            mainHandler.postDelayed({ openFloatingOrPip() }, 160L)
         }
         btnSpeed.setOnClickListener {
             dialog.dismiss()
