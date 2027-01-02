@@ -18,9 +18,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Rational
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.graphics.drawable.ColorDrawable
 import android.webkit.*
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
@@ -42,10 +44,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var splashOverlay: LinearLayout
     private lateinit var btnQualityMode: TextView
     private lateinit var btnPip: TextView
+    private lateinit var btnShield: LinearLayout
+    private lateinit var txtShieldCount: TextView
+    private lateinit var quickActionBar: HorizontalScrollView
+    private lateinit var qaSpeed: TextView
+    private lateinit var qaLoop: TextView
+    private lateinit var qaTimer: TextView
+    private lateinit var qaFocus: TextView
+    private lateinit var qaLock: TextView
+    private lateinit var touchLockOverlay: FrameLayout
     private lateinit var navHome: TextView
     private lateinit var navAnime: TextView
     private lateinit var navLibrary: TextView
     private lateinit var navSettings: TextView
+    private lateinit var navHomeIcon: ImageView
+    private lateinit var navAnimeIcon: ImageView
+    private lateinit var navLibraryIcon: ImageView
+    private lateinit var navSettingsIcon: ImageView
     private lateinit var webView: BackgroundWebView
 
     private var adBlockEnabled = true
@@ -54,9 +69,12 @@ class MainActivity : AppCompatActivity() {
     private var dataSaverMode = false
     private var backgroundAudioEnabled = true
     private var autoPipOnHome = false
+    private var focusModeEnabled = false
+    private var touchLocked = false
     private var playbackSpeed = 1.0f
     private var loopEnabled = false
     private val blockedCount = AtomicInteger(0)
+    private var lastShieldUiUpdate = 0L
 
     // Sleep Timer
     private var sleepTimer: CountDownTimer? = null
@@ -117,19 +135,38 @@ class MainActivity : AppCompatActivity() {
         splashOverlay = findViewById(R.id.splashOverlay)
         btnQualityMode = findViewById(R.id.btnQualityMode)
         btnPip = findViewById(R.id.btnPip)
+        btnShield = findViewById(R.id.btnShield)
+        txtShieldCount = findViewById(R.id.txtShieldCount)
+        quickActionBar = findViewById(R.id.quickActionBar)
+        qaSpeed = findViewById(R.id.qaSpeed)
+        qaLoop = findViewById(R.id.qaLoop)
+        qaTimer = findViewById(R.id.qaTimer)
+        qaFocus = findViewById(R.id.qaFocus)
+        qaLock = findViewById(R.id.qaLock)
+        touchLockOverlay = findViewById(R.id.touchLockOverlay)
         navHome = findViewById(R.id.navHome)
         navAnime = findViewById(R.id.navAnime)
         navLibrary = findViewById(R.id.navLibrary)
         navSettings = findViewById(R.id.navSettings)
+        navHomeIcon = findViewById(R.id.navHomeIcon)
+        navAnimeIcon = findViewById(R.id.navAnimeIcon)
+        navLibraryIcon = findViewById(R.id.navLibraryIcon)
+        navSettingsIcon = findViewById(R.id.navSettingsIcon)
 
-        // Animasi fade-out Splash Screen setelah 1.1 detik
-        Handler(Looper.getMainLooper()).postDelayed({
+        val prefs = getSharedPreferences("metube_prefs", Context.MODE_PRIVATE)
+        focusModeEnabled = prefs.getBoolean("focus_mode", false)
+
+        // Animasi fade-out Splash Screen setelah 1.0 detik
+        mainHandler.postDelayed({
             splashOverlay.animate()
                 .alpha(0f)
-                .setDuration(420)
-                .withEndAction { splashOverlay.visibility = View.GONE }
+                .setDuration(380)
+                .withEndAction {
+                    splashOverlay.visibility = View.GONE
+                    showWelcomeIfFirstRun()
+                }
                 .start()
-        }, 1100L)
+        }, 1000L)
 
         webView = createWebView()
         webContainer.addView(
@@ -180,25 +217,57 @@ class MainActivity : AppCompatActivity() {
             showLibraryDialog()
         }
 
-        // Bottom Navigation Bar
-        navHome.setOnClickListener {
+        // Live Ad-Block Shield Badge
+        btnShield.setOnClickListener {
+            Toast.makeText(
+                this,
+                if (adBlockEnabled) "Ad-Block AKTIF • ${blockedCount.get()} iklan/tracker diblokir sesi ini"
+                else "Ad-Block sedang dimatikan",
+                Toast.LENGTH_SHORT
+            ).show()
+            showMainMenu()
+        }
+
+        // Quick-Action Bar (sekali tap tanpa buka menu)
+        qaSpeed.setOnClickListener { showSpeedAndLoopDialog() }
+        qaLoop.setOnClickListener {
+            loopEnabled = !loopEnabled
+            injectEnhancements(webView)
+            updateQuickBarState()
+            Toast.makeText(this, "Auto-Loop ${if (loopEnabled) "AKTIF" else "dimatikan"}", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<TextView>(R.id.qaSeekBack).setOnClickListener { seekVideoBy(-10) }
+        findViewById<TextView>(R.id.qaSeekFwd).setOnClickListener { seekVideoBy(10) }
+        findViewById<TextView>(R.id.qaSeek30).setOnClickListener { seekVideoBy(30) }
+        qaTimer.setOnClickListener { showSleepTimerDialog() }
+        qaFocus.setOnClickListener { toggleFocusMode() }
+        qaLock.setOnClickListener { setTouchLock(true) }
+        findViewById<TextView>(R.id.qaSave).setOnClickListener { promptSaveCurrentBookmark() }
+
+        // Overlay Kunci Layar (Touch Lock)
+        findViewById<LinearLayout>(R.id.btnUnlockPill).setOnClickListener { setTouchLock(false) }
+
+        // Bottom Navigation Bar (vector icon wraps)
+        findViewById<LinearLayout>(R.id.navHomeWrap).setOnClickListener {
             highlightNav(0)
             webView.loadUrl(if (desktopMode) desktopUrl else mobileUrl)
         }
-        navAnime.setOnClickListener {
+        findViewById<LinearLayout>(R.id.navAnimeWrap).setOnClickListener {
             highlightNav(1)
             showAnimeHubDialog()
         }
-        navLibrary.setOnClickListener {
+        findViewById<LinearLayout>(R.id.navLibraryWrap).setOnClickListener {
             highlightNav(2)
             showLibraryDialog()
         }
-        navSettings.setOnClickListener {
+        findViewById<LinearLayout>(R.id.navSettingsWrap).setOnClickListener {
             highlightNav(3)
             showMainMenu()
         }
 
         updateQualityBadge()
+        updateShieldBadge(force = true)
+        updateQuickBarState()
         requestNotificationPermissionIfNeeded()
 
         val startUrl = intent?.dataString ?: mobileUrl
@@ -215,10 +284,13 @@ class MainActivity : AppCompatActivity() {
     private fun highlightNav(activeIndex: Int) {
         val activeColor = Color.parseColor("#FF4D6A")
         val inactiveColor = Color.parseColor("#94A3B8")
-        val items = listOf(navHome, navAnime, navLibrary, navSettings)
-        items.forEachIndexed { idx, tv ->
-            tv.setTextColor(if (idx == activeIndex) activeColor else inactiveColor)
+        val texts = listOf(navHome, navAnime, navLibrary, navSettings)
+        val icons = listOf(navHomeIcon, navAnimeIcon, navLibraryIcon, navSettingsIcon)
+        texts.forEachIndexed { idx, tv ->
+            val col = if (idx == activeIndex) activeColor else inactiveColor
+            tv.setTextColor(col)
             tv.setTypeface(null, if (idx == activeIndex) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            icons[idx].setColorFilter(col)
         }
     }
 
@@ -226,9 +298,128 @@ class MainActivity : AppCompatActivity() {
         val v = if (visible) View.VISIBLE else View.GONE
         topBar.visibility = v
         hubBar.visibility = v
+        quickActionBar.visibility = v
         bottomNav.visibility = v
         bottomDivider.visibility = v
         if (!visible) progressBar.visibility = View.GONE
+    }
+
+    private fun updateShieldBadge(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastShieldUiUpdate < 600L) return
+        lastShieldUiUpdate = now
+        val count = blockedCount.get()
+        mainHandler.post {
+            if (!isDestroyed && !isFinishing) {
+                txtShieldCount.text = if (adBlockEnabled) "$count" else "OFF"
+                txtShieldCount.setTextColor(
+                    Color.parseColor(if (adBlockEnabled) "#34D399" else "#94A3B8")
+                )
+            }
+        }
+    }
+
+    private fun updateQuickBarState() {
+        qaSpeed.text = "${playbackSpeed}x"
+        val speedActive = kotlin.math.abs(playbackSpeed - 1.0f) > 0.05f
+        qaSpeed.setBackgroundResource(if (speedActive) R.drawable.bg_quick_btn_active else R.drawable.bg_quick_btn)
+        qaSpeed.setTextColor(Color.parseColor(if (speedActive) "#FF6B84" else "#E2E8F0"))
+
+        qaLoop.setBackgroundResource(if (loopEnabled) R.drawable.bg_quick_btn_active else R.drawable.bg_quick_btn)
+        qaLoop.setTextColor(Color.parseColor(if (loopEnabled) "#FF6B84" else "#E2E8F0"))
+
+        val timerOn = sleepRemainingMinutes > 0
+        qaTimer.text = if (timerOn) "${sleepRemainingMinutes}m" else "Timer"
+        qaTimer.setBackgroundResource(if (timerOn) R.drawable.bg_quick_btn_active else R.drawable.bg_quick_btn)
+        qaTimer.setTextColor(Color.parseColor(if (timerOn) "#FF6B84" else "#E2E8F0"))
+
+        qaFocus.setBackgroundResource(if (focusModeEnabled) R.drawable.bg_quick_btn_active else R.drawable.bg_quick_btn)
+        qaFocus.setTextColor(Color.parseColor(if (focusModeEnabled) "#FF6B84" else "#E2E8F0"))
+
+        qaLock.setBackgroundResource(if (touchLocked) R.drawable.bg_quick_btn_active else R.drawable.bg_quick_btn)
+    }
+
+    private fun seekVideoBy(seconds: Int) {
+        val js = "(function(){const v=document.querySelector('video');if(!v)return;v.currentTime=Math.max(0,(v.currentTime||0)+($seconds));})();"
+        webView.evaluateJavascript(js, null)
+        val sign = if (seconds > 0) "+${seconds}d" else "${seconds}d"
+        Toast.makeText(this, "Lompat $sign", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun setTouchLock(lock: Boolean) {
+        touchLocked = lock
+        touchLockOverlay.visibility = if (lock) View.VISIBLE else View.GONE
+        updateQuickBarState()
+        Toast.makeText(
+            this,
+            if (lock) "Layar dikunci agar tidak kepencet" else "Kunci layar dibuka",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun toggleFocusMode() {
+        focusModeEnabled = !focusModeEnabled
+        getSharedPreferences("metube_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("focus_mode", focusModeEnabled)
+            .apply()
+        injectFocusModeCss(webView)
+        updateQuickBarState()
+        Toast.makeText(
+            this,
+            if (focusModeEnabled) "Mode Fokus AKTIF (Shorts disembunyikan)" else "Mode Fokus dimatikan",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun injectFocusModeCss(view: WebView?) {
+        if (view == null) return
+        val js = if (focusModeEnabled) {
+            """
+            (function() {
+                if (document.getElementById('metube-focus-css')) return;
+                const st = document.createElement('style');
+                st.id = 'metube-focus-css';
+                st.textContent = `
+                    ytm-reel-shelf-renderer,
+                    ytd-reel-shelf-renderer,
+                    ytm-rich-section-renderer:has(a[href*="/shorts/"]),
+                    ytm-pivot-bar-item-renderer:has(.pivot-shorts),
+                    ytd-guide-entry-renderer:has(a[title="Shorts"]),
+                    ytd-mini-guide-entry-renderer[aria-label="Shorts"],
+                    a[href="/shorts/"] {
+                        display: none !important;
+                    }
+                `;
+                (document.head || document.documentElement).appendChild(st);
+            })();
+            """.trimIndent()
+        } else {
+            "(function(){const s=document.getElementById('metube-focus-css');if(s)s.remove();})();"
+        }
+        view.evaluateJavascript(js, null)
+    }
+
+    private fun showWelcomeIfFirstRun() {
+        val prefs = getSharedPreferences("metube_prefs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("seen_welcome_250", false)) return
+        prefs.edit().putBoolean("seen_welcome_250", true).apply()
+        val msg = """
+            Selamat datang di MeTube By Ryuuan v2.5.0!
+
+            Fitur utama yang langsung bisa kamu pakai:
+            • Perisai Hijau (atas): Jumlah iklan terblokir otomatis
+            • Bar Cepat (bawah video): Speed, Loop, -10s/+10s/+30s, Timer, Fokus & Kunci Layar
+            • Tombol PiP: Jendela mengambang fleksibel
+            • Audio Latar: Tetap jalan meski keluar aplikasi
+            • Tab Kontrol: Buka Control Center modern
+        """.trimIndent()
+        AlertDialog.Builder(this)
+            .setTitle("MeTube By Ryuuan v2.5.0")
+            .setMessage(msg)
+            .setPositiveButton("Mantap, Mulai!") { _, _ -> }
+            .setNeutralButton("Buka Kontrol") { _, _ -> showMainMenu() }
+            .show()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -617,6 +808,7 @@ class MainActivity : AppCompatActivity() {
         val loopFlag = if (loopEnabled) "true" else "false"
         val speedVal = playbackSpeed.toString()
         injectBackgroundGuard(view)
+        injectFocusModeCss(view)
 
         val js = """
             (function() {
@@ -751,6 +943,7 @@ class MainActivity : AppCompatActivity() {
             ): WebResourceResponse? {
                 if (adBlockEnabled && YouTubeAdBlock.isBlocked(request?.url)) {
                     blockedCount.incrementAndGet()
+                    updateShieldBadge()
                     return YouTubeAdBlock.emptyResponse()
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -791,6 +984,8 @@ class MainActivity : AppCompatActivity() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode) {
                     setPipVideoCss(true)
                 }
+                updateShieldBadge(force = true)
+                updateQuickBarState()
                 recordHistoryIfVideo(url, view?.title)
             }
 
@@ -929,20 +1124,25 @@ class MainActivity : AppCompatActivity() {
                 val mins = minutesList[which]
                 if (mins == 0) {
                     sleepRemainingMinutes = 0
+                    updateQuickBarState()
                     Toast.makeText(this, "Sleep Timer dimatikan", Toast.LENGTH_SHORT).show()
                 } else {
                     sleepRemainingMinutes = mins
+                    updateQuickBarState()
                     sleepTimer = object : CountDownTimer(mins * 60_000L, 60_000L) {
                         override fun onTick(millisUntilFinished: Long) {
                             sleepRemainingMinutes = ((millisUntilFinished + 59_999L) / 60_000L).toInt()
+                            updateQuickBarState()
                         }
 
                         override fun onFinish() {
                             sleepRemainingMinutes = 0
+                            updateQuickBarState()
                             webView.evaluateJavascript(
                                 "document.querySelectorAll('video,audio').forEach(m => m.pause());",
                                 null
                             )
+                            BackgroundAudioService.stop(this@MainActivity)
                             releaseWakeLock()
                             Toast.makeText(
                                 this@MainActivity,
@@ -974,10 +1174,12 @@ class MainActivity : AppCompatActivity() {
                 if (which < speeds.size) {
                     playbackSpeed = speeds[which]
                     injectEnhancements(webView)
+                    updateQuickBarState()
                     Toast.makeText(this, "Kecepatan video: ${playbackSpeed}x", Toast.LENGTH_SHORT).show()
                 } else {
                     loopEnabled = !loopEnabled
                     injectEnhancements(webView)
+                    updateQuickBarState()
                     Toast.makeText(
                         this,
                         "Auto-Loop ${if (loopEnabled) "AKTIF" else "dimatikan"}",
@@ -1134,79 +1336,164 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMainMenu() {
-        val timerText = if (sleepRemainingMinutes > 0) " (sisa $sleepRemainingMinutes mnt)" else ""
-        val items = arrayOf(
-            "Simpan Video Ini (Bookmark)",
-            "Koleksi & Riwayat Lokal",
-            "Kecepatan (${playbackSpeed}x) & Loop (${if (loopEnabled) "ON" else "OFF"})",
-            "Sleep Timer Otomatis$timerText",
-            "Jendela Pop-up (PiP) Sekarang",
-            "Audio Latar Belakang: ${if (backgroundAudioEnabled) "AKTIF" else "Mati"}",
-            "Auto Pop-up saat tekan Home: ${if (autoPipOnHome) "AKTIF" else "Mati"}",
-            "Resolusi & Hemat Kuota",
-            "Ad-Blocker Stabil: ${if (adBlockEnabled) "AKTIF" else "Mati"} (${blockedCount.get()} blokir)",
-            "Bersihkan Cache",
-            "Bagikan Video",
-            "Cek Update Aplikasi",
-            "Tentang MeTube By Ryuuan"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("MeTube By Ryuuan")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> promptSaveCurrentBookmark()
-                    1 -> showLibraryDialog()
-                    2 -> showSpeedAndLoopDialog()
-                    3 -> showSleepTimerDialog()
-                    4 -> enterPipMode()
-                    5 -> {
-                        backgroundAudioEnabled = !backgroundAudioEnabled
-                        webView.evaluateJavascript("window.__metubeBgEnabled = ${if (backgroundAudioEnabled) "true" else "false"};", null)
-                        if (!backgroundAudioEnabled) {
-                            cancelPendingBgResumes()
-                            BackgroundAudioService.stop(this)
-                            releaseWakeLock()
-                        }
-                        Toast.makeText(
-                            this,
-                            "Audio latar belakang: ${if (backgroundAudioEnabled) "AKTIF" else "Mati"}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    6 -> {
-                        autoPipOnHome = !autoPipOnHome
-                        Toast.makeText(
-                            this,
-                            "Auto Pop-up saat Home: ${if (autoPipOnHome) "AKTIF" else "Mati"}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    7 -> showQualityDialog()
-                    8 -> {
-                        adBlockEnabled = !adBlockEnabled
-                        webView.reload()
-                        Toast.makeText(
-                            this,
-                            "Ad-Blocker ${if (adBlockEnabled) "AKTIF" else "DIMATIKAN"}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    9 -> {
-                        webView.clearCache(true)
-                        Toast.makeText(this, "Cache dibersihkan", Toast.LENGTH_SHORT).show()
-                    }
-                    10 -> {
-                        val share = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, webView.url ?: mobileUrl)
-                        }
-                        startActivity(Intent.createChooser(share, "Bagikan Tautan"))
-                    }
-                    11 -> AppUpdater.checkForUpdate(this, silentIfUpToDate = false)
-                    12 -> showAboutDialog()
-                }
+        val view = layoutInflater.inflate(R.layout.sheet_control_center, null)
+        val dialog = AlertDialog.Builder(this)
+            .setView(view)
+            .create()
+
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+        }
+
+        val subtitle = view.findViewById<TextView>(R.id.sheetSubtitle)
+        val cardAdBlock = view.findViewById<LinearLayout>(R.id.cardAdBlock)
+        val txtAdBlock = view.findViewById<TextView>(R.id.txtAdBlockStatus)
+        val cardBgAudio = view.findViewById<LinearLayout>(R.id.cardBgAudio)
+        val txtBgAudio = view.findViewById<TextView>(R.id.txtBgAudioStatus)
+        val cardAutoPip = view.findViewById<LinearLayout>(R.id.cardAutoPip)
+        val txtAutoPip = view.findViewById<TextView>(R.id.txtAutoPipStatus)
+        val cardFocus = view.findViewById<LinearLayout>(R.id.cardFocusMode)
+        val txtFocus = view.findViewById<TextView>(R.id.txtFocusStatus)
+        val cardSaver = view.findViewById<LinearLayout>(R.id.cardDataSaver)
+        val txtSaver = view.findViewById<TextView>(R.id.txtSaverStatus)
+        val cardLoop = view.findViewById<LinearLayout>(R.id.cardLoop)
+        val txtLoop = view.findViewById<TextView>(R.id.txtLoopStatus)
+        val btnSpeed = view.findViewById<TextView>(R.id.sheetBtnSpeed)
+        val btnTimer = view.findViewById<TextView>(R.id.sheetBtnTimer)
+
+        fun refreshCards() {
+            subtitle.text = "MeTube By Ryuuan • ${blockedCount.get()} iklan diblokir"
+
+            cardAdBlock.setBackgroundResource(if (adBlockEnabled) R.drawable.bg_card_toggle_on else R.drawable.bg_card_toggle_off)
+            txtAdBlock.text = if (adBlockEnabled) "AKTIF • ${blockedCount.get()} blokir" else "Mati"
+            txtAdBlock.setTextColor(Color.parseColor(if (adBlockEnabled) "#34D399" else "#94A3B8"))
+
+            cardBgAudio.setBackgroundResource(if (backgroundAudioEnabled) R.drawable.bg_card_toggle_on else R.drawable.bg_card_toggle_off)
+            txtBgAudio.text = if (backgroundAudioEnabled) "AKTIF" else "Mati"
+            txtBgAudio.setTextColor(Color.parseColor(if (backgroundAudioEnabled) "#FF6B84" else "#94A3B8"))
+
+            cardAutoPip.setBackgroundResource(if (autoPipOnHome) R.drawable.bg_card_toggle_on else R.drawable.bg_card_toggle_off)
+            txtAutoPip.text = if (autoPipOnHome) "AKTIF" else "Mati"
+            txtAutoPip.setTextColor(Color.parseColor(if (autoPipOnHome) "#FF6B84" else "#94A3B8"))
+
+            cardFocus.setBackgroundResource(if (focusModeEnabled) R.drawable.bg_card_toggle_on else R.drawable.bg_card_toggle_off)
+            txtFocus.text = if (focusModeEnabled) "Shorts Sembunyi" else "Normal"
+            txtFocus.setTextColor(Color.parseColor(if (focusModeEnabled) "#FF6B84" else "#94A3B8"))
+
+            cardSaver.setBackgroundResource(if (dataSaverMode) R.drawable.bg_card_toggle_on else R.drawable.bg_card_toggle_off)
+            txtSaver.text = if (dataSaverMode) "240p/360p" else "Mati"
+            txtSaver.setTextColor(Color.parseColor(if (dataSaverMode) "#38BDF8" else "#94A3B8"))
+
+            cardLoop.setBackgroundResource(if (loopEnabled) R.drawable.bg_card_toggle_on else R.drawable.bg_card_toggle_off)
+            txtLoop.text = if (loopEnabled) "AKTIF" else "Mati"
+            txtLoop.setTextColor(Color.parseColor(if (loopEnabled) "#FF6B84" else "#94A3B8"))
+
+            btnSpeed.text = "Speed ${playbackSpeed}x"
+            btnTimer.text = if (sleepRemainingMinutes > 0) "Timer ${sleepRemainingMinutes}m" else "Sleep Timer"
+        }
+
+        refreshCards()
+
+        view.findViewById<TextView>(R.id.sheetBtnClose).setOnClickListener { dialog.dismiss() }
+
+        cardAdBlock.setOnClickListener {
+            adBlockEnabled = !adBlockEnabled
+            updateShieldBadge(force = true)
+            refreshCards()
+            webView.reload()
+            Toast.makeText(this, "Ad-Blocker ${if (adBlockEnabled) "AKTIF" else "DIMATIKAN"}", Toast.LENGTH_SHORT).show()
+        }
+        cardBgAudio.setOnClickListener {
+            backgroundAudioEnabled = !backgroundAudioEnabled
+            webView.evaluateJavascript("window.__metubeBgEnabled = ${if (backgroundAudioEnabled) "true" else "false"};", null)
+            if (!backgroundAudioEnabled) {
+                cancelPendingBgResumes()
+                BackgroundAudioService.stop(this)
+                releaseWakeLock()
             }
-            .show()
+            refreshCards()
+            Toast.makeText(this, "Audio latar belakang: ${if (backgroundAudioEnabled) "AKTIF" else "Mati"}", Toast.LENGTH_SHORT).show()
+        }
+        cardAutoPip.setOnClickListener {
+            autoPipOnHome = !autoPipOnHome
+            refreshCards()
+            Toast.makeText(this, "Auto Pop-up saat Home: ${if (autoPipOnHome) "AKTIF" else "Mati"}", Toast.LENGTH_SHORT).show()
+        }
+        cardFocus.setOnClickListener {
+            toggleFocusMode()
+            refreshCards()
+        }
+        cardSaver.setOnClickListener {
+            dataSaverMode = !dataSaverMode
+            if (dataSaverMode) autoMaxQuality = false
+            updateQualityBadge()
+            injectEnhancements(webView)
+            refreshCards()
+            Toast.makeText(this, if (dataSaverMode) "Mode Hemat Kuota AKTIF" else "Mode Hemat Kuota dimatikan", Toast.LENGTH_SHORT).show()
+        }
+        cardLoop.setOnClickListener {
+            loopEnabled = !loopEnabled
+            injectEnhancements(webView)
+            updateQuickBarState()
+            refreshCards()
+            Toast.makeText(this, "Auto-Loop ${if (loopEnabled) "AKTIF" else "dimatikan"}", Toast.LENGTH_SHORT).show()
+        }
+
+        view.findViewById<TextView>(R.id.sheetBtnPip).setOnClickListener {
+            dialog.dismiss()
+            enterPipMode()
+        }
+        btnSpeed.setOnClickListener {
+            dialog.dismiss()
+            showSpeedAndLoopDialog()
+        }
+        btnTimer.setOnClickListener {
+            dialog.dismiss()
+            showSleepTimerDialog()
+        }
+        view.findViewById<TextView>(R.id.sheetBtnQuality).setOnClickListener {
+            dialog.dismiss()
+            showQualityDialog()
+        }
+        view.findViewById<TextView>(R.id.sheetBtnSave).setOnClickListener {
+            dialog.dismiss()
+            promptSaveCurrentBookmark()
+        }
+        view.findViewById<TextView>(R.id.sheetBtnLibrary).setOnClickListener {
+            dialog.dismiss()
+            showLibraryDialog()
+        }
+        view.findViewById<TextView>(R.id.sheetBtnShare).setOnClickListener {
+            dialog.dismiss()
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, webView.url ?: mobileUrl)
+            }
+            startActivity(Intent.createChooser(share, "Bagikan Tautan"))
+        }
+        view.findViewById<TextView>(R.id.sheetBtnCache).setOnClickListener {
+            webView.clearCache(true)
+            Toast.makeText(this, "Cache dibersihkan", Toast.LENGTH_SHORT).show()
+        }
+        view.findViewById<TextView>(R.id.sheetBtnLock).setOnClickListener {
+            dialog.dismiss()
+            setTouchLock(true)
+        }
+        view.findViewById<TextView>(R.id.sheetBtnUpdate).setOnClickListener {
+            dialog.dismiss()
+            AppUpdater.checkForUpdate(this, silentIfUpToDate = false)
+        }
+        view.findViewById<TextView>(R.id.sheetBtnAbout).setOnClickListener {
+            dialog.dismiss()
+            showAboutDialog()
+        }
+
+        dialog.show()
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
     }
 
     private fun showAboutDialog() {
@@ -1216,12 +1503,13 @@ class MainActivity : AppCompatActivity() {
             Hak Cipta: © 2027 Ryuuan
 
             Fitur lengkap:
-            • Splash Screen & Bottom Navigation Bar native
-            • Riwayat tontonan & Bookmark lokal tanpa login
-            • Blokir iklan stabil (anti macet tengah video)
-            • Jendela Pop-up (PiP) & Audio Latar Belakang
-            • Sleep Timer otomatis
-            • Kontrol kecepatan 0.5x–3x & Auto-Loop
+            • Control Center Bottom Sheet & Quick-Action Bar
+            • Live Badge Ad-Blocker & Ikon Vector tajam
+            • Mode Fokus (Hide Shorts) & Kunci Layar (Touch Lock)
+            • Audio Latar Belakang stabil (Foreground Service + WifiLock)
+            • Jendela Pop-up (PiP) fleksibel & Sleep Timer otomatis
+            • Kontrol kecepatan 0.5x–3x, Lompat -10s/+10s/+30s & Auto-Loop
+            • Riwayat & Bookmark lokal tanpa login
             • Hub anime resmi gratis & Mode Hemat Kuota
             • Layar penuh landscape otomatis
             • Cek Update otomatis & manual dengan keterangan changelog
@@ -1254,6 +1542,10 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (touchLocked) {
+            Toast.makeText(this, "Ketuk pill 'Layar Terkunci' untuk membuka", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (customView != null) {
             exitVideoFullscreen()
             return
