@@ -185,6 +185,13 @@ class MainActivity : AppCompatActivity() {
 
         val startUrl = intent?.dataString ?: mobileUrl
         webView.loadUrl(startUrl)
+
+        // Cek pembaruan otomatis secara senyap (hanya muncul popup jika ada versi lebih baru)
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                AppUpdater.checkForUpdate(this, silentIfUpToDate = true)
+            }
+        }, 3500L)
     }
 
     private fun highlightNav(activeIndex: Int) {
@@ -449,6 +456,25 @@ class MainActivity : AppCompatActivity() {
                     return YouTubeAdBlock.emptyResponse()
                 }
                 return super.shouldInterceptRequest(view, request)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                if (url.isNullOrBlank()) return false
+                return try {
+                    val uri = android.net.Uri.parse(url)
+                    val host = uri.host?.lowercase() ?: ""
+                    if (host.contains("youtube.com") || host.contains("youtu.be") ||
+                        host.contains("google.com") || host.contains("gstatic.com")
+                    ) {
+                        false
+                    } else {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        true
+                    }
+                } catch (_: Exception) {
+                    false
+                }
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -817,6 +843,7 @@ class MainActivity : AppCompatActivity() {
             "Ad-Blocker Stabil: ${if (adBlockEnabled) "AKTIF" else "Mati"} ($blockedCount blokir)",
             "Bersihkan Cache",
             "Bagikan Video",
+            "Cek Update Aplikasi",
             "Tentang MeTube By Ryuuan"
         )
         AlertDialog.Builder(this)
@@ -866,15 +893,17 @@ class MainActivity : AppCompatActivity() {
                         }
                         startActivity(Intent.createChooser(share, "Bagikan Tautan"))
                     }
-                    11 -> showAboutDialog()
+                    11 -> AppUpdater.checkForUpdate(this, silentIfUpToDate = false)
+                    12 -> showAboutDialog()
                 }
             }
             .show()
     }
 
     private fun showAboutDialog() {
+        val curVer = AppUpdater.getCurrentVersionName(this)
         val msg = """
-            Versi: 2.2.0
+            Versi: $curVer (Min. Android 5.0 / API 21)
             Hak Cipta: © 2027 Ryuuan
 
             Fitur lengkap:
@@ -886,6 +915,7 @@ class MainActivity : AppCompatActivity() {
             • Kontrol kecepatan 0.5x–3x & Auto-Loop
             • Hub anime resmi gratis & Mode Hemat Kuota
             • Layar penuh landscape otomatis
+            • Cek Update otomatis & manual dengan keterangan changelog
 
             Iklan terblokir sesi ini: $blockedCount
         """.trimIndent()
@@ -893,6 +923,9 @@ class MainActivity : AppCompatActivity() {
             .setTitle("MeTube By Ryuuan")
             .setMessage(msg)
             .setPositiveButton("Oke", null)
+            .setNeutralButton("Cek Update") { _, _ ->
+                AppUpdater.checkForUpdate(this, silentIfUpToDate = false)
+            }
             .show()
     }
 
