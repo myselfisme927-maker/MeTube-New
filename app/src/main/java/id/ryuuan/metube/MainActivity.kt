@@ -24,6 +24,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
@@ -50,7 +51,7 @@ class MainActivity : AppCompatActivity() {
     private var autoPipOnHome = false
     private var playbackSpeed = 1.0f
     private var loopEnabled = false
-    private var blockedCount = 0
+    private val blockedCount = AtomicInteger(0)
 
     // Sleep Timer
     private var sleepTimer: CountDownTimer? = null
@@ -244,6 +245,11 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         sleepTimer?.cancel()
         releaseWakeLock()
+        try {
+            webContainer.removeAllViews()
+            webView.stopLoading()
+            webView.destroy()
+        } catch (_: Exception) {}
         super.onDestroy()
     }
 
@@ -566,7 +572,7 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 if (adBlockEnabled && YouTubeAdBlock.isBlocked(request?.url)) {
-                    blockedCount++
+                    blockedCount.incrementAndGet()
                     return YouTubeAdBlock.emptyResponse()
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -603,6 +609,9 @@ class MainActivity : AppCompatActivity() {
                     YouTubeAdBlock.injectAdBlockerAndQuality(view, autoMaxQuality && !dataSaverMode)
                 }
                 injectEnhancements(view)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode) {
+                    setPipVideoCss(true)
+                }
                 recordHistoryIfVideo(url, view?.title)
             }
 
@@ -956,7 +965,7 @@ class MainActivity : AppCompatActivity() {
             "Audio Latar Belakang: ${if (backgroundAudioEnabled) "AKTIF" else "Mati"}",
             "Auto Pop-up saat tekan Home: ${if (autoPipOnHome) "AKTIF" else "Mati"}",
             "Resolusi & Hemat Kuota",
-            "Ad-Blocker Stabil: ${if (adBlockEnabled) "AKTIF" else "Mati"} ($blockedCount blokir)",
+            "Ad-Blocker Stabil: ${if (adBlockEnabled) "AKTIF" else "Mati"} (${blockedCount.get()} blokir)",
             "Bersihkan Cache",
             "Bagikan Video",
             "Cek Update Aplikasi",
@@ -1033,7 +1042,7 @@ class MainActivity : AppCompatActivity() {
             • Layar penuh landscape otomatis
             • Cek Update otomatis & manual dengan keterangan changelog
 
-            Iklan terblokir sesi ini: $blockedCount
+            Iklan terblokir sesi ini: ${blockedCount.get()}
         """.trimIndent()
         AlertDialog.Builder(this)
             .setTitle("MeTube By Ryuuan")
