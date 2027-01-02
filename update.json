@@ -1,7 +1,7 @@
 {
-  "versionCode": 240,
-  "versionName": "2.4.0",
+  "versionCode": 250,
+  "versionName": "2.5.0",
+  "changelog": "• UI Overhaul: Control Center Bottom Sheet modern dengan kartu toggle ON/OFF\n• Quick-Action Bar sekali tap (Speed, Loop, -10s/+10s/+30s, Timer, Fokus, Kunci, Simpan)\n• Badge live Ad-Blocker di header\n• Ikon vector tajam & Bottom Nav modern\n• Mode Fokus (sembunyikan Shorts) & Kunci Layar (Touch Lock)\n• Perbaikan stabilitas Audio Latar Belakang (Foreground Service + WifiLock)",
   "downloadUrl": "https://github.com/myselfisme927-maker/MeTube-New/releases/latest",
-  "changelog": "• Perbaikan bug crash di AppUpdater (HTTP code & Activity lifecycle)\n• Perbaikan header fetch di Ad-Blocker ala Brave (anti response gagal)\n• Jendela Pop-up (PiP) fleksibel & anti berhenti saat multi-window\n• Cleanup memory WebView & thread-safe counter iklan\n• Minimum Android 5.0 (API 21)",
   "forceUpdate": false
 }
