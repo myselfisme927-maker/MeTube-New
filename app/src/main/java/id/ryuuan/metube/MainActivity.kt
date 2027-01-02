@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -19,9 +20,12 @@ import android.os.Looper
 import android.os.PowerManager
 import android.util.Rational
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import kotlin.math.abs
 import android.graphics.drawable.ColorDrawable
 import android.webkit.*
 import android.widget.*
@@ -92,6 +96,11 @@ class MainActivity : AppCompatActivity() {
     private var fullscreenContainer: FrameLayout? = null
     private var fsLockBtn: ImageButton? = null
     private var fsLockOverlay: FrameLayout? = null
+    private var fsGestureHud: LinearLayout? = null
+    private var fsGestureLabel: TextView? = null
+    private var fsGestureProgress: ProgressBar? = null
+    private var fsGestureHideRunnable: Runnable? = null
+    private var originalScreenBrightness: Float = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
     private var originalOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
     private val mobileUrl = "https://m.youtube.com"
@@ -117,6 +126,101 @@ class MainActivity : AppCompatActivity() {
                 super.dispatchWindowVisibilityChanged(visibility)
             }
         }
+    }
+
+    // Container fullscreen dengan gesture swipe vertikal: kiri = kecerahan, kanan = volume
+    inner class FullscreenGestureLayout(context: Context) : FrameLayout(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        private var startX = 0f
+        private var startY = 0f
+        private var isDragging = false
+        private var isLeftSide = false
+        private var startBrightness = 0.5f
+        private var startVolRatio = 0.5f
+        private var maxVol = 15
+
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            if (touchLocked || ev.pointerCount > 1) {
+                isDragging = false
+                return super.dispatchTouchEvent(ev)
+            }
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = ev.x
+                    startY = ev.y
+                    isDragging = false
+                    isLeftSide = startX < (width / 2f)
+                    val curBr = window.attributes.screenBrightness
+                    startBrightness = if (curBr >= 0f) curBr else 0.5f
+                    maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    startVolRatio = curVol.toFloat() / maxVol.toFloat()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.x - startX
+                    val dy = ev.y - startY
+                    if (!isDragging && abs(dy) > touchSlop * 2f && abs(dy) > abs(dx) * 1.4f && height > 0) {
+                        isDragging = true
+                        // Batalkan sentuhan ke video player agar tidak dianggap klik/pause
+                        val cancel = MotionEvent.obtain(ev)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                    }
+                    if (isDragging && height > 0) {
+                        val delta = -dy / (height * 0.72f)
+                        if (isLeftSide) {
+                            val newBr = (startBrightness + delta).coerceIn(0.02f, 1.0f)
+                            val lp = window.attributes
+                            lp.screenBrightness = newBr
+                            window.attributes = lp
+                            val pct = (newBr * 100).toInt()
+                            showFullscreenGestureHud("Kecerahan $pct%", pct)
+                        } else {
+                            val newRatio = (startVolRatio + delta).coerceIn(0f, 1f)
+                            val newVol = (newRatio * maxVol).toInt().coerceIn(0, maxVol)
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
+                            val pct = (newVol * 100) / maxVol
+                            showFullscreenGestureHud("Volume $pct%", pct)
+                        }
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isDragging) {
+                        isDragging = false
+                        scheduleHideFullscreenGestureHud()
+                        return true
+                    }
+                }
+            }
+            return super.dispatchTouchEvent(ev)
+        }
+    }
+
+    private fun showFullscreenGestureHud(label: String, percent: Int) {
+        fsGestureHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        fsGestureLabel?.text = label
+        fsGestureProgress?.progress = percent.coerceIn(0, 100)
+        fsGestureHud?.apply {
+            animate().cancel()
+            alpha = 1f
+            visibility = View.VISIBLE
+        }
+    }
+
+    private fun scheduleHideFullscreenGestureHud() {
+        fsGestureHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            fsGestureHud?.animate()
+                ?.alpha(0f)
+                ?.setDuration(220L)
+                ?.withEndAction { fsGestureHud?.visibility = View.GONE }
+                ?.start()
+        }
+        fsGestureHideRunnable = r
+        mainHandler.postDelayed(r, 850L)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -890,12 +994,13 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 originalOrientation = requestedOrientation
+                originalScreenBrightness = window.attributes.screenBrightness
                 customView = view
                 customViewCallback = callback
                 setChromeVisible(false)
 
                 val decor = window.decorView as FrameLayout
-                fullscreenContainer = FrameLayout(this@MainActivity).apply {
+                fullscreenContainer = FullscreenGestureLayout(this@MainActivity).apply {
                     setBackgroundColor(Color.BLACK)
                     addView(
                         view,
@@ -971,6 +1076,52 @@ class MainActivity : AppCompatActivity() {
                         FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+
+                    // Indikator HUD sementara untuk gesture kecerahan & volume
+                    fsGestureHud = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        setBackgroundResource(R.drawable.bg_lock_pill)
+                        val hp = (18 * resources.displayMetrics.density).toInt()
+                        val vp = (12 * resources.displayMetrics.density).toInt()
+                        setPadding(hp, vp, hp, vp)
+                        visibility = View.GONE
+
+                        fsGestureLabel = TextView(this@MainActivity).apply {
+                            text = "Volume 50%"
+                            setTextColor(Color.WHITE)
+                            textSize = 13f
+                            setTypeface(null, android.graphics.Typeface.BOLD)
+                        }
+                        addView(fsGestureLabel)
+
+                        fsGestureProgress = ProgressBar(
+                            this@MainActivity,
+                            null,
+                            android.R.attr.progressBarStyleHorizontal
+                        ).apply {
+                            max = 100
+                            progress = 50
+                            progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#FF4D6A"))
+                            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#334155"))
+                            val lp = LinearLayout.LayoutParams(
+                                (130 * resources.displayMetrics.density).toInt(),
+                                (6 * resources.displayMetrics.density).toInt()
+                            ).apply {
+                                topMargin = (8 * resources.displayMetrics.density).toInt()
+                            }
+                            layoutParams = lp
+                        }
+                        addView(fsGestureProgress)
+                    }
+                    addView(
+                        fsGestureHud,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.CENTER
                         )
                     )
                 }
@@ -1631,6 +1782,14 @@ class MainActivity : AppCompatActivity() {
         val decor = window.decorView as FrameLayout
         decor.removeView(container)
         fullscreenContainer = null
+        fsGestureHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        fsGestureHideRunnable = null
+        fsGestureHud = null
+        fsGestureLabel = null
+        fsGestureProgress = null
+        val wlp = window.attributes
+        wlp.screenBrightness = originalScreenBrightness
+        window.attributes = wlp
         fsLockBtn = null
         fsLockOverlay = null
         touchLocked = false
