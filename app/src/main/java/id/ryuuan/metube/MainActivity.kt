@@ -3,8 +3,10 @@ package id.ryuuan.metube
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -33,6 +35,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
@@ -89,6 +92,37 @@ class MainActivity : AppCompatActivity() {
     private var wifiLock: WifiManager.WifiLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bgResumeRunnables = mutableListOf<Runnable>()
+
+    private val mediaCommandReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val cmd = intent?.getStringExtra(BackgroundAudioService.EXTRA_COMMAND) ?: return
+            when (cmd) {
+                BackgroundAudioService.CMD_PLAY -> {
+                    webView.onResume()
+                    webView.resumeTimers()
+                    webView.evaluateJavascript(
+                        "(function(){window.__metubeWasPlaying=true;const v=document.querySelector('video');if(v&&v.paused)v.play().catch(function(){});})();",
+                        null
+                    )
+                }
+                BackgroundAudioService.CMD_PAUSE -> {
+                    webView.evaluateJavascript(
+                        "(function(){window.__metubeWasPlaying=false;const v=document.querySelector('video');if(v&&!v.paused)v.pause();})();",
+                        null
+                    )
+                }
+                BackgroundAudioService.CMD_SEEK_BACK -> seekVideoBy(-10)
+                BackgroundAudioService.CMD_SEEK_FWD -> seekVideoBy(10)
+                BackgroundAudioService.CMD_STOP -> {
+                    webView.evaluateJavascript(
+                        "(function(){window.__metubeWasPlaying=false;const v=document.querySelector('video');if(v&&!v.paused)v.pause();})();",
+                        null
+                    )
+                    releaseWakeLock()
+                }
+            }
+        }
+    }
 
     // State fullscreen video
     private var customView: View? = null
@@ -378,6 +412,12 @@ class MainActivity : AppCompatActivity() {
         updateShieldBadge(force = true)
         updateQuickBarState()
         requestNotificationPermissionIfNeeded()
+        ContextCompat.registerReceiver(
+            this,
+            mediaCommandReceiver,
+            IntentFilter(BackgroundAudioService.ACTION_MEDIA_COMMAND),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
 
         val startUrl = intent?.dataString ?: mobileUrl
         webView.loadUrl(startUrl)
@@ -576,6 +616,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            unregisterReceiver(mediaCommandReceiver)
+        } catch (_: Exception) {}
         cancelPendingBgResumes()
         sleepTimer?.cancel()
         BackgroundAudioService.stop(this)
@@ -1569,13 +1612,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMainMenu() {
         val view = layoutInflater.inflate(R.layout.sheet_control_center, null)
-        val dialog = AlertDialog.Builder(this)
-            .setView(view)
-            .create()
-
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setGravity(Gravity.BOTTOM)
+        val dialog = BottomSheetDialog(this)
+        dialog.setContentView(view)
+        dialog.setOnShowListener {
+            val sheet = dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+            sheet?.setBackgroundColor(Color.TRANSPARENT)
         }
 
         val subtitle = view.findViewById<TextView>(R.id.sheetSubtitle)
@@ -1741,10 +1782,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.show()
-        dialog.window?.setLayout(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        )
     }
 
     private fun showAboutDialog() {
