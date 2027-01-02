@@ -1,13 +1,16 @@
 package id.ryuuan.metube
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.CountDownTimer
@@ -22,6 +25,8 @@ import android.webkit.*
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
@@ -58,6 +63,9 @@ class MainActivity : AppCompatActivity() {
     private var sleepRemainingMinutes = 0
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val bgResumeRunnables = mutableListOf<Runnable>()
 
     // State fullscreen video
     private var customView: View? = null
@@ -78,6 +86,14 @@ class MainActivity : AppCompatActivity() {
                 super.onWindowVisibilityChanged(View.VISIBLE)
             } else {
                 super.onWindowVisibilityChanged(visibility)
+            }
+        }
+
+        override fun dispatchWindowVisibilityChanged(visibility: Int) {
+            if (backgroundAudioEnabled && visibility != View.VISIBLE) {
+                super.dispatchWindowVisibilityChanged(View.VISIBLE)
+            } else {
+                super.dispatchWindowVisibilityChanged(visibility)
             }
         }
     }
@@ -183,6 +199,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateQualityBadge()
+        requestNotificationPermissionIfNeeded()
 
         val startUrl = intent?.dataString ?: mobileUrl
         webView.loadUrl(startUrl)
@@ -224,7 +241,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        cancelPendingBgResumes()
+        BackgroundAudioService.stop(this)
         releaseWakeLock()
+        webView.evaluateJavascript("window.__metubeLeavingTs = 0;", null)
         webView.onResume()
         webView.resumeTimers()
     }
@@ -234,16 +254,24 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().flush()
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         if (inPip || backgroundAudioEnabled) {
-            if (backgroundAudioEnabled) acquireWakeLock()
-            webView.onResume()
-            webView.resumeTimers()
+            keepPlaybackAliveInBackground(inPip)
         } else {
             webView.onPause()
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (inPip || backgroundAudioEnabled) {
+            keepPlaybackAliveInBackground(inPip)
+        }
+    }
+
     override fun onDestroy() {
+        cancelPendingBgResumes()
         sleepTimer?.cancel()
+        BackgroundAudioService.stop(this)
         releaseWakeLock()
         try {
             webContainer.removeAllViews()
@@ -251,6 +279,58 @@ class MainActivity : AppCompatActivity() {
             webView.destroy()
         } catch (_: Exception) {}
         super.onDestroy()
+    }
+
+    private fun keepPlaybackAliveInBackground(inPip: Boolean) {
+        if (backgroundAudioEnabled) acquireWakeLock()
+        webView.onResume()
+        webView.resumeTimers()
+        webView.evaluateJavascript(
+            "(function(){window.__metubeLeavingTs=Date.now();window.__metubeBgEnabled=${if (backgroundAudioEnabled) "true" else "false"};var v=document.querySelector('video');if(v&&!v.paused&&!v.ended){window.__metubeWasPlaying=true;return 'PLAYING';}return window.__metubeWasPlaying?'WAS_PLAYING':'PAUSED';})();"
+        ) { state ->
+            val clean = state?.replace("\"", "")?.trim() ?: ""
+            val shouldRunService = backgroundAudioEnabled && !inPip && (clean == "PLAYING" || clean == "WAS_PLAYING")
+            if (shouldRunService) {
+                BackgroundAudioService.start(this, webView.title)
+            }
+        }
+        scheduleBgResume(250L)
+        scheduleBgResume(900L)
+    }
+
+    private fun scheduleBgResume(delayMs: Long) {
+        val r = Runnable {
+            if (!isDestroyed && !isFinishing && (backgroundAudioEnabled || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode))) {
+                webView.onResume()
+                webView.resumeTimers()
+                resumeVideoIfWasPlaying()
+            }
+        }
+        bgResumeRunnables.add(r)
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelPendingBgResumes() {
+        for (r in bgResumeRunnables) {
+            mainHandler.removeCallbacks(r)
+        }
+        bgResumeRunnables.clear()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    1001
+                )
+            }
+        }
     }
 
     override fun onUserLeaveHint() {
@@ -355,7 +435,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun resumeVideoIfPaused() {
         webView.evaluateJavascript(
-            "(function(){const v=document.querySelector('video');if(v&&v.paused){v.play().catch(function(){});}})();",
+            "(function(){const v=document.querySelector('video');if(v&&v.paused&&!v.ended){v.play().catch(function(){});}})();",
+            null
+        )
+    }
+
+    private fun resumeVideoIfWasPlaying() {
+        webView.evaluateJavascript(
+            "(function(){const v=document.querySelector('video');if(v&&v.paused&&!v.ended&&window.__metubeWasPlaying){v.play().catch(function(){});}})();",
             null
         )
     }
@@ -413,6 +500,22 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (_: Exception) {
         }
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "MeTube::BackgroundWifi")
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun releaseWakeLock() {
@@ -422,14 +525,98 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (_: Exception) {
         }
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun injectBackgroundGuard(view: WebView?) {
+        if (view == null) return
+        val bgFlag = if (backgroundAudioEnabled) "true" else "false"
+        val js = """
+            (function() {
+                window.__metubeBgEnabled = $bgFlag;
+                if (window.__metubeBgGuard) return;
+                window.__metubeBgGuard = true;
+                window.__metubeWasPlaying = false;
+                window.__metubeLeavingTs = 0;
+
+                try {
+                    const blockWhenBg = function(e) {
+                        if (window.__metubeBgEnabled) {
+                            e.stopImmediatePropagation();
+                        }
+                    };
+                    const origHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+                    const origVis = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
+                    const origWkHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitHidden');
+                    const origWkVis = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitVisibilityState');
+                    Object.defineProperty(document, 'hidden', {
+                        get: function() { return window.__metubeBgEnabled ? false : (origHidden && origHidden.get ? origHidden.get.call(document) : false); },
+                        configurable: true
+                    });
+                    Object.defineProperty(document, 'webkitHidden', {
+                        get: function() { return window.__metubeBgEnabled ? false : (origWkHidden && origWkHidden.get ? origWkHidden.get.call(document) : false); },
+                        configurable: true
+                    });
+                    Object.defineProperty(document, 'visibilityState', {
+                        get: function() { return window.__metubeBgEnabled ? 'visible' : (origVis && origVis.get ? origVis.get.call(document) : 'visible'); },
+                        configurable: true
+                    });
+                    Object.defineProperty(document, 'webkitVisibilityState', {
+                        get: function() { return window.__metubeBgEnabled ? 'visible' : (origWkVis && origWkVis.get ? origWkVis.get.call(document) : 'visible'); },
+                        configurable: true
+                    });
+                    document.addEventListener('visibilitychange', blockWhenBg, true);
+                    document.addEventListener('webkitvisibilitychange', blockWhenBg, true);
+                    window.addEventListener('pagehide', blockWhenBg, true);
+                    window.addEventListener('freeze', blockWhenBg, true);
+                    window.addEventListener('blur', blockWhenBg, true);
+
+                    document.addEventListener('play', function(e) {
+                        if (e.target && e.target.tagName === 'VIDEO') {
+                            window.__metubeWasPlaying = true;
+                        }
+                    }, true);
+                    document.addEventListener('playing', function(e) {
+                        if (e.target && e.target.tagName === 'VIDEO') {
+                            window.__metubeWasPlaying = true;
+                        }
+                    }, true);
+                    document.addEventListener('ended', function(e) {
+                        if (e.target && e.target.tagName === 'VIDEO') {
+                            window.__metubeWasPlaying = false;
+                        }
+                    }, true);
+                    document.addEventListener('pause', function(e) {
+                        const v = e.target;
+                        if (!v || v.tagName !== 'VIDEO') return;
+                        const justLeft = window.__metubeLeavingTs > 0 && (Date.now() - window.__metubeLeavingTs) < 2500;
+                        if (window.__metubeBgEnabled && justLeft && !v.ended) {
+                            setTimeout(function() {
+                                if (v.paused && !v.ended) {
+                                    v.play().catch(function(){});
+                                }
+                            }, 80);
+                        } else {
+                            window.__metubeWasPlaying = false;
+                        }
+                    }, true);
+                } catch (err) {}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
     }
 
     private fun injectEnhancements(view: WebView?) {
         if (view == null) return
-        val bgFlag = if (backgroundAudioEnabled) "true" else "false"
         val saverFlag = if (dataSaverMode) "true" else "false"
         val loopFlag = if (loopEnabled) "true" else "false"
         val speedVal = playbackSpeed.toString()
+        injectBackgroundGuard(view)
 
         val js = """
             (function() {
@@ -438,15 +625,6 @@ class MainActivity : AppCompatActivity() {
                 window.__metubeSpeed = $speedVal;
                 window.__metubeLoop = $loopFlag;
                 window.__metubeDataSaver = $saverFlag;
-
-                if ($bgFlag && !window.__metubeBgGuard) {
-                    window.__metubeBgGuard = true;
-                    try {
-                        Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
-                        Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
-                        document.addEventListener('visibilitychange', e => e.stopImmediatePropagation(), true);
-                    } catch (e) {}
-                }
 
                 // Terapkan kecepatan & loop SEKALI saja saat berubah (tidak spam interval agar suara & video tetap sinkron!)
                 try {
@@ -601,6 +779,7 @@ class MainActivity : AppCompatActivity() {
                 if (adBlockEnabled) {
                     YouTubeAdBlock.injectEarlyShield(view)
                 }
+                injectBackgroundGuard(view)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -982,7 +1161,12 @@ class MainActivity : AppCompatActivity() {
                     4 -> enterPipMode()
                     5 -> {
                         backgroundAudioEnabled = !backgroundAudioEnabled
-                        if (!backgroundAudioEnabled) releaseWakeLock()
+                        webView.evaluateJavascript("window.__metubeBgEnabled = ${if (backgroundAudioEnabled) "true" else "false"};", null)
+                        if (!backgroundAudioEnabled) {
+                            cancelPendingBgResumes()
+                            BackgroundAudioService.stop(this)
+                            releaseWakeLock()
+                        }
                         Toast.makeText(
                             this,
                             "Audio latar belakang: ${if (backgroundAudioEnabled) "AKTIF" else "Mati"}",
@@ -1083,7 +1267,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_MODERATE) {
+        if (level >= TRIM_MEMORY_COMPLETE || (!backgroundAudioEnabled && level >= TRIM_MEMORY_MODERATE)) {
             webView.clearCache(false)
         }
     }
