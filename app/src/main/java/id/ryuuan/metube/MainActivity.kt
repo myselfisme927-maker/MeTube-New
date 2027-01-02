@@ -231,8 +231,11 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         CookieManager.getInstance().flush()
-        if (backgroundAudioEnabled) {
-            acquireWakeLock()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (inPip || backgroundAudioEnabled) {
+            if (backgroundAudioEnabled) acquireWakeLock()
+            webView.onResume()
+            webView.resumeTimers()
         } else {
             webView.onPause()
         }
@@ -261,23 +264,134 @@ class MainActivity : AppCompatActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
             setChromeVisible(false)
-        } else if (customView == null) {
-            setChromeVisible(true)
+            setPipVideoCss(true)
+            webView.onResume()
+            webView.resumeTimers()
+            Handler(Looper.getMainLooper()).postDelayed({
+                resumeVideoIfPaused()
+            }, 220L)
+        } else {
+            setPipVideoCss(false)
+            if (customView == null) {
+                setChromeVisible(true)
+            }
         }
     }
 
+    private fun setPipVideoCss(enable: Boolean) {
+        val js = if (enable) {
+            """
+            (function() {
+                let st = document.getElementById('metube-pip-css');
+                if (!st) {
+                    st = document.createElement('style');
+                    st.id = 'metube-pip-css';
+                    st.textContent = `
+                        html, body {
+                            margin: 0 !important;
+                            padding: 0 !important;
+                            overflow: hidden !important;
+                            background: #000 !important;
+                        }
+                        #player-container-id,
+                        #movie_player,
+                        .html5-video-player,
+                        ytm-watch-flexy .player-container,
+                        .player-api {
+                            position: fixed !important;
+                            inset: 0 !important;
+                            width: 100vw !important;
+                            height: 100vh !important;
+                            z-index: 2147483640 !important;
+                            background: #000 !important;
+                            margin: 0 !important;
+                            padding: 0 !important;
+                        }
+                        video {
+                            position: fixed !important;
+                            inset: 0 !important;
+                            width: 100vw !important;
+                            height: 100vh !important;
+                            object-fit: contain !important;
+                            background: #000 !important;
+                            z-index: 2147483645 !important;
+                        }
+                        ytm-mobile-topbar-renderer,
+                        ytm-pivot-bar-renderer,
+                        #masthead-container,
+                        ytm-item-section-renderer,
+                        .ytp-chrome-top,
+                        .ytp-chrome-bottom,
+                        .player-controls-content {
+                            display: none !important;
+                            opacity: 0 !important;
+                        }
+                    `;
+                    (document.head || document.documentElement).appendChild(st);
+                }
+                const v = document.querySelector('video');
+                if (v && v.paused) {
+                    v.play().catch(function(){});
+                }
+            })();
+            """.trimIndent()
+        } else {
+            """
+            (function() {
+                const st = document.getElementById('metube-pip-css');
+                if (st) st.remove();
+                window.dispatchEvent(new Event('resize'));
+            })();
+            """.trimIndent()
+        }
+        webView.evaluateJavascript(js, null)
+    }
+
+    private fun resumeVideoIfPaused() {
+        webView.evaluateJavascript(
+            "(function(){const v=document.querySelector('video');if(v&&v.paused){v.play().catch(function(){});}})();",
+            null
+        )
+    }
+
     private fun enterPipMode() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            Toast.makeText(this, "Fitur Pop-up (PiP) butuh Android 8.0+", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        // Ambil rasio asli video (misal 16:9 untuk biasa, 9:16 untuk Shorts)
+        val ratioJs = "(function(){const v=document.querySelector('video');if(!v)return '16:9';const w=v.videoWidth||16;const h=v.videoHeight||9;return w+':'+h;})();"
+        webView.evaluateJavascript(ratioJs) { raw ->
+            val clean = raw?.replace("\"", "")?.trim() ?: "16:9"
+            val parts = clean.split(":")
+            var vw = parts.getOrNull(0)?.toFloatOrNull() ?: 16f
+            var vh = parts.getOrNull(1)?.toFloatOrNull() ?: 9f
+            if (vw <= 0f || vh <= 0f) { vw = 16f; vh = 9f }
+
+            // Android PiP mengizinkan rasio antara 0.42 (vertikal) s/d 2.39 (lebar)
+            val r = (vw / vh).coerceIn(0.45f, 2.35f)
+            val num = (r * 1000).toInt().coerceAtLeast(450)
+            val den = 1000
+
             try {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
-                enterPictureInPictureMode(params)
+                setPipVideoCss(true)
+                val builder = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(num, den))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    builder.setSeamlessResizeEnabled(true)
+                }
+                val entered = enterPictureInPictureMode(builder.build())
+                if (!entered) {
+                    setPipVideoCss(false)
+                    Toast.makeText(this, "Gagal membuka jendela mengambang", Toast.LENGTH_SHORT).show()
+                } else {
+                    Handler(Looper.getMainLooper()).postDelayed({ resumeVideoIfPaused() }, 250L)
+                }
             } catch (_: Exception) {
+                setPipVideoCss(false)
                 Toast.makeText(this, "Pop-up PiP tidak tersedia di perangkat ini", Toast.LENGTH_SHORT).show()
             }
-        } else {
-            Toast.makeText(this, "Fitur Pop-up (PiP) butuh Android 8.0+", Toast.LENGTH_SHORT).show()
         }
     }
 
