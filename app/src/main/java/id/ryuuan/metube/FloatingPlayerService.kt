@@ -86,7 +86,7 @@ class FloatingPlayerService : Service() {
     private var currentTitle: String = "Pop-up MeTube"
     private var isPlaying = true
     private var sizeIndex = 1 // 0 = kecil, 1 = sedang, 2 = besar
-    private val sizeWidthsDp = intArrayOf(220, 280, 340)
+    private val sizeWidthsDp = intArrayOf(200, 280, 350)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -390,12 +390,12 @@ class FloatingPlayerService : Service() {
         )
         root.addView(holder)
 
-        // --- BOTTOM CONTROL BAR (-10d / Play-Pause / +10d) ---
+        // --- BOTTOM CONTROL BAR (-10d / Play-Pause / +10d / Drag Resize ◢) ---
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#14141E"))
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(6), dp(4), dp(4), dp(4))
         }
 
         fun ctrlBtn(label: String, onClick: () -> Unit): TextView {
@@ -404,7 +404,8 @@ class FloatingPlayerService : Service() {
                 setTextColor(Color.WHITE)
                 textSize = 12f
                 gravity = Gravity.CENTER
-                setPadding(dp(14), dp(4), dp(14), dp(4))
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener { onClick() }
             }
         }
@@ -414,6 +415,44 @@ class FloatingPlayerService : Service() {
         btnPlayPause = playBtn
         controls.addView(playBtn)
         controls.addView(ctrlBtn("+10d") { seekBy(10) })
+
+        // Pegangan resize bebas di pojok kanan bawah (seret untuk besar/kecil)
+        val resizeHandle = TextView(this).apply {
+            text = "◢"
+            setTextColor(Color.parseColor("#38BDF8"))
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(2), dp(8), dp(2))
+            setOnTouchListener(object : View.OnTouchListener {
+                private var startRawX = 0f
+                private var startRawY = 0f
+                private var startWidth = 0
+
+                override fun onTouch(v: View?, event: MotionEvent): Boolean {
+                    val p = params ?: return false
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            startRawX = event.rawX
+                            startRawY = event.rawY
+                            startWidth = p.width
+                            return true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = (event.rawX - startRawX).toInt()
+                            val dy = (event.rawY - startRawY).toInt()
+                            // Pakai perubahan terbesar antara geser kanan/bawah agar responsif
+                            val delta = if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) dx else (dy * 16) / 9
+                            val minW = dp(160)
+                            val maxW = (dm.widthPixels * 0.96f).toInt()
+                            applyWindowWidth((startWidth + delta).coerceIn(minW, maxW))
+                            return true
+                        }
+                    }
+                    return false
+                }
+            })
+        }
+        controls.addView(resizeHandle)
 
         root.addView(controls)
 
@@ -425,25 +464,37 @@ class FloatingPlayerService : Service() {
         }
     }
 
-    private fun cycleSize() {
-        sizeIndex = (sizeIndex + 1) % sizeWidthsDp.size
+    private fun applyWindowWidth(targetWidthPx: Int) {
         val dm = resources.displayMetrics
-        val maxAllowedWidth = (dm.widthPixels * 0.94f).toInt()
-        val newW = dp(sizeWidthsDp[sizeIndex]).coerceAtMost(maxAllowedWidth)
+        val minW = dp(160)
+        val maxW = (dm.widthPixels * 0.96f).toInt()
+        val newW = targetWidthPx.coerceIn(minW, maxW)
         val newH = (newW * 9) / 16
 
-        params?.let { p ->
-            p.width = newW
-            val maxX = (dm.widthPixels - newW).coerceAtLeast(0)
-            p.x = p.x.coerceIn(0, maxX)
-            webHolder?.layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                newH
-            )
-            try {
-                windowManager.updateViewLayout(rootView, p)
-            } catch (_: Exception) {}
-        }
+        val p = params ?: return
+        val rv = rootView ?: return
+        val wh = webHolder ?: return
+
+        p.width = newW
+        val maxX = (dm.widthPixels - newW).coerceAtLeast(0)
+        val maxY = (dm.heightPixels - dp(120)).coerceAtLeast(0)
+        p.x = p.x.coerceIn(0, maxX)
+        p.y = p.y.coerceIn(0, maxY)
+
+        val whLp = wh.layoutParams
+        whLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+        whLp.height = newH
+        wh.layoutParams = whLp
+        wh.requestLayout()
+        rv.requestLayout()
+        try {
+            windowManager.updateViewLayout(rv, p)
+        } catch (_: Exception) {}
+    }
+
+    private fun cycleSize() {
+        sizeIndex = (sizeIndex + 1) % sizeWidthsDp.size
+        applyWindowWidth(dp(sizeWidthsDp[sizeIndex]))
     }
 
     private fun togglePlayPause() {
