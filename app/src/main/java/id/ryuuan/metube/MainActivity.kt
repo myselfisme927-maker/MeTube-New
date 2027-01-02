@@ -478,7 +478,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                // Inject dipindah ke onPageFinished agar decoder & rendering awal tidak tersendat
+                if (adBlockEnabled) {
+                    YouTubeAdBlock.injectEarlyShield(view)
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
