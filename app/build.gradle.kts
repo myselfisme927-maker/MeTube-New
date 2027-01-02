@@ -9,10 +9,10 @@ android {
 
     defaultConfig {
         applicationId = "id.ryuuan.metube"
-        minSdk = 24
+        minSdk = 21
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 230
+        versionName = "2.3.0"
     }
 
     buildTypes {
